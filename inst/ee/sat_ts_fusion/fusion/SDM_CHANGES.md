@@ -5,12 +5,40 @@ behaviour of the `sdm_*` scripts, and what the app needs to handle.
 
 - **Compared against:** scaleosdm_gee commit `51d2251`, the version these
   scripts were copied from before the first sync (PR #1).
-- **Current as of:** scaleosdm_gee `0c86769` (21 Oct 2026). The newest
+- **Current as of:** scaleosdm_gee `1ef0576` (31 Oct 2026). The newest
   changes are in the first section below.
 
 The full history and the measurements behind each change are in `CLAUDE.md`
 of the scaleosdm_gee repository (github.com/forest-rev/scaleosdm_gee,
 private).
+
+## Update, 31 Oct 2026: fitting saves variable importance
+
+Fitting now writes `{model_id}_rf_importance.csv` to `--working_dir`,
+next to the summary. Before this, permutation importance was only printed
+to the console, so no record was kept. The file has one row per selected
+predictor, most important first:
+
+| Column | Meaning |
+|---|---|
+| `rank` | 1 = most important |
+| `feature` | predictor name |
+| `importance` | mean drop in the fit metric (ORSS for presence/absence) when the predictor is shuffled, over 10 repeats |
+| `importance_std` | SD of that drop over the repeats |
+| `importance_pct` | share of the total (negative values counted as 0) |
+| `impurity_importance` | the random forest's built-in importance, for comparison |
+
+The importance is measured on the training data, so use it to rank
+predictors rather than as an absolute effect size. The two measures can
+disagree: in the puma MODIS model, elevation and bio06 rank 2nd–3rd by
+impurity but 11th–13th by permutation, probably because correlated climate
+predictors stand in for them.
+
+The new file is also one of the outputs that stop a refit under an existing
+model ID (unless `--overwrite`).
+
+For the GUI: you may want to show this table, or a bar chart of
+`importance_pct`, after a fit finishes. No arguments changed.
 
 ## Update, 21 Oct 2026: fitting and prediction fail loudly
 
@@ -253,6 +281,7 @@ reproduce the old MODIS 250 m behaviour.
 |---|---|
 | Training data (GEE tables, local CSV) | Only `year` and the `--column_train` column are carried over from the occurrence asset. New columns `predictor_source`, `scale` and `gap_years`. HLS and embeddings have different predictor columns: monthly HLS indices, bands A00–A63, and suffixes such as `_30m` and `_10m`. MODIS 250 m column names are unchanged. |
 | `{model_id}_selected_features.csv` | New `fill_value` column. |
+| `{model_id}_rf_importance.csv` | New file (31 Oct 2026): permutation and impurity importance of the final model's predictors. |
 | `{model_id}_rf_summary.csv` | New rows `predictor_source`, `scale` and `gap_years`. The SEDI sign is corrected, so older summaries report SEDI with the wrong sign. |
 | `_selected_features` GEE asset | New properties `predictor_source`, `scale`, `gap_years` and `fill_values` (JSON). |
 | Prediction tiles | Unchanged format: one float band, `suitability`, with ocean and water masked. |

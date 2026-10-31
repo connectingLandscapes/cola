@@ -105,6 +105,7 @@ OUTPUT_MODEL    = os.path.join(WORKING_DIR, f'{MODEL_ID}_rf_final.pkl')
 OUTPUT_FEATURES = os.path.join(WORKING_DIR, f'{MODEL_ID}_selected_features.csv')
 OUTPUT_SIZING   = os.path.join(WORKING_DIR, f'{MODEL_ID}_rf_sizing.csv')
 OUTPUT_SUMMARY  = os.path.join(WORKING_DIR, f'{MODEL_ID}_rf_summary.csv')
+OUTPUT_IMPORTANCE = os.path.join(WORKING_DIR, f'{MODEL_ID}_rf_importance.csv')
 
 # GEE outputs — all named after MODEL_ID
 GEE_CLASSIFIER_ID = f'{GEE_ASSETS}/{MODEL_ID}_RF_classifier'
@@ -329,7 +330,8 @@ def get_permutation_importance(rf, X, y, n_repeats=5):
     result = permutation_importance(rf, X, y, n_repeats=n_repeats,
                                     random_state=42, n_jobs=1, scoring=scorer)
     imp = pd.DataFrame({'feature': X.columns,
-                        'importance': result.importances_mean}
+                        'importance': result.importances_mean,
+                        'importance_std': result.importances_std}
                        ).sort_values('importance', ascending=False)
     total = imp['importance'].clip(lower=0).sum()
     imp['importance_pct'] = imp['importance'].clip(lower=0) / total if total > 0 else 0.0
@@ -601,7 +603,8 @@ if __name__ == '__main__':
     # reported before any work rather than as failed exports at the end.
     # The training CSV is a cache that fitting reuses, so it does not count.
     existing = existing_assets(GEE_OUTPUTS) + [
-        f for f in (OUTPUT_MODEL, OUTPUT_FEATURES, OUTPUT_SIZING, OUTPUT_SUMMARY)
+        f for f in (OUTPUT_MODEL, OUTPUT_FEATURES, OUTPUT_SIZING, OUTPUT_SUMMARY,
+                    OUTPUT_IMPORTANCE)
         if os.path.exists(f)]
     if existing and not args.overwrite:
         sys.exit('This model has already been fit; these outputs exist:\n  '
@@ -799,6 +802,18 @@ if __name__ == '__main__':
     print(f'Final {cfg["metric_name"]}: {final_metric:.4f} | Size: {final_size:.1f} MB')
     print_metrics(final_metrics)
 
+    # Permutation importance of the final model, saved so it outlives the
+    # console log (until 2026-10-31 it was only printed during selection, for
+    # an intermediate model). Same scorer and training data as selection, so
+    # it is in-sample, not OOB. 10 repeats (selection uses 5) for steadier
+    # ranks; impurity importance is included for comparison.
+    final_imp = get_permutation_importance(rf_final, X_sel, y, n_repeats=10)
+    final_imp['impurity_importance'] = final_imp['feature'].map(
+        dict(zip(X_sel.columns, rf_final.feature_importances_)))
+    final_imp.insert(0, 'rank', range(1, len(final_imp) + 1))
+    print('\nPermutation importance (final model):')
+    print(final_imp.to_string(index=False))
+
     # ── STEP 6: SAVE LOCAL OUTPUTS ────────────────────────────────────────────
     print(f'\nSTEP 6: Saving outputs')
     print('-' * 40)
@@ -824,6 +839,9 @@ if __name__ == '__main__':
 
     results_df.to_csv(OUTPUT_SIZING, index=False)
     print(f'Sizing:   {OUTPUT_SIZING}')
+
+    final_imp.to_csv(OUTPUT_IMPORTANCE, index=False)
+    print(f'Importance: {OUTPUT_IMPORTANCE}')
 
     pd.Series({
         'species'            : SPECIES,
