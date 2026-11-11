@@ -5,7 +5,7 @@ behaviour of the `sdm_*` scripts, and what the app needs to handle.
 
 - **Compared against:** scaleosdm_gee commit `51d2251`, the version these
   scripts were copied from before the first sync (PR #1).
-- **Current as of:** scaleosdm_gee `6350df7` (11 Nov 2026). The newest
+- **Current as of:** scaleosdm_gee `c21bf57` (11 Nov 2026). The newest
   changes are in the first section below.
 
 The full history and the measurements behind each change are in `CLAUDE.md`
@@ -47,8 +47,25 @@ wrappers could pass the user's working folder, so the logs land next to the
 other outputs. The app could also show the log total as the run's actual
 cost, next to the estimate printed before launch.
 
-Your `ensure_folder(GEE_ASSETS)` addition in extraction and export is kept;
-this sync merged around it.
+### Your `ensure_folder(GEE_ASSETS)` edit, moved
+
+Extraction and export still create the `--gee_assets` folder when it's
+missing, but no longer when the script is imported. Two problems with the
+import-time version:
+
+- `--estimate_only` created the folder too, though an estimate should
+  change nothing.
+- On a project root such as the default `projects/geersprocessing/assets`,
+  `ee.data.getAsset()` raises a `TypeError`, not an `EEException`, so the
+  script crashed at start-up.
+
+Now the folder is created along with the script's other output folders,
+only when tasks are about to be launched. Project roots are skipped, since
+they always exist (`grid.is_project_root()`). Checked: an
+`--estimate_only` extraction pointed at a missing subfolder printed the
+estimate and created nothing. Your `ensure_folder(path)` function itself
+was replaced by the scripts' existing folder setup, which does the same
+thing.
 
 ## Update, 31 Oct 2026: fitting saves variable importance
 

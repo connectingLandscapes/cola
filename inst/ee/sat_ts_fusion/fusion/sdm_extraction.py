@@ -19,7 +19,7 @@ from collections import Counter
 from datetime import datetime
 import predictors as P
 import cost as C
-
+import grid as G
 
 # =============================================================================
 # 0. ARGUMENT PARSING
@@ -104,7 +104,6 @@ GEE_ASSETS       = args.gee_assets
 TARGET_COL       = args.target_col
 WORKING_DIR      = args.working_dir
 
-
 OCCURRENCE_ASSET = (args.occurrence_asset or
                     f'{GEE_ASSETS}/{SPECIES}_occurrences_batched')
 EXPORT_FOLDER    = f'{GEE_ASSETS}/{SPECIES}_SDM_{TAG}_exports_{MODEL_ID}'
@@ -120,20 +119,6 @@ REGION_BUFFER_M  = 1.5 * max(P.KERNEL_RADII_M)
 # =============================================================================
 # 2. TASK MANAGEMENT
 # =============================================================================
-
-##  Function: Create folder if doesn't exists
-def ensure_folder(path):
-    """Create an Earth Engine folder if it doesn't exist."""
-    try:
-        ee.data.getAsset(path)
-        print(f"Folder exists: {path}")
-    except ee.EEException:
-        ee.data.createAsset({"type": "FOLDER"}, path)
-        print(f"Folder created: {path}")
-
-##  Create folder if doesn't exists
-ensure_folder(GEE_ASSETS)
-
 
 def wait_for_tasks(tasks, check_interval=60):
     pending = list(tasks)
@@ -316,15 +301,22 @@ def build_extraction_task(pts, year, batch_num, first_usable, n_expected):
 # =============================================================================
 
 def ensure_folder():
-    try:
-        ee.data.createAsset({'type': 'Folder'}, EXPORT_FOLDER)
-        print(f'  Created: {EXPORT_FOLDER}')
-    except Exception as e:
-        e_str = str(e).lower()
-        if 'already exists' in e_str or 'cannot overwrite' in e_str:
-            print(f'  Exists:  {EXPORT_FOLDER}')
-        else:
-            print(f'  Error:   {EXPORT_FOLDER}: {e}')
+    # --gee_assets itself too: the GUI may point it at a folder that doesn't
+    # exist yet (Ivan's ensure_folder edit in cola, Nov 2026, which ran at
+    # import, so --estimate_only created it as well). A project root always
+    # exists and is skipped.
+    for folder in [GEE_ASSETS, EXPORT_FOLDER]:
+        if G.is_project_root(folder):
+            continue
+        try:
+            ee.data.createAsset({'type': 'Folder'}, folder)
+            print(f'  Created: {folder}')
+        except Exception as e:
+            e_str = str(e).lower()
+            if 'already exists' in e_str or 'cannot overwrite' in e_str:
+                print(f'  Exists:  {folder}')
+            else:
+                print(f'  Error:   {folder}: {e}')
 
 # =============================================================================
 # 6. MAIN

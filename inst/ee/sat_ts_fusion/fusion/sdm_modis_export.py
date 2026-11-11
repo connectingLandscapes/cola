@@ -107,19 +107,6 @@ METRICS_FOLDER = f'{BASE_FOLDER}/metrics'
 # 2. TASK MANAGEMENT
 # =============================================================================
 
-##  Function: Create folder if doesn't exists
-def ensure_folder(path):
-    """Create an Earth Engine folder if it doesn't exist."""
-    try:
-        ee.data.getAsset(path)
-        print(f"Folder exists: {path}")
-    except ee.EEException:
-        ee.data.createAsset({"type": "FOLDER"}, path)
-        print(f"Folder created: {path}")
-
-##  Create folder if doesn't exists
-ensure_folder(GEE_ASSETS)
-
 def submit_and_wait(task_list, max_concurrent=3, check_interval=30):
     total_eecu = 0
     completed, failed = [], []
@@ -393,7 +380,11 @@ def asset_exists(asset_id):
         return False
 
 def ensure_folders():
-    for folder in [BASE_FOLDER, TEMP_FOLDER, METRICS_FOLDER]:
+    # --gee_assets first, in case it doesn't exist yet (see the extraction
+    # script's ensure_folder); a project root always exists and is skipped.
+    for folder in [GEE_ASSETS, BASE_FOLDER, TEMP_FOLDER, METRICS_FOLDER]:
+        if G.is_project_root(folder):
+            continue
         try:
             ee.data.createAsset({'type': 'Folder'}, folder)
             print(f'  Created: {folder}')
