@@ -8,7 +8,10 @@ to others by output pixel count, which is flagged in the report. HLS
 prediction is the exception: its cost per pixel rises at coarser scales,
 so it uses rates measured at 30 and 300 m (PREDICT_PER_MPX_BY_SCALE).
 """
+import csv
 import math
+import os
+from datetime import datetime, timezone
 
 M_PER_DEGREE = 111320
 
@@ -231,3 +234,61 @@ def _fmt_hours(h):
     if h < 48:
         return f'{h:.1f} h'
     return f'{h / 24:.1f} days'
+
+
+# ── Measured-cost log ────────────────────────────────────────────────────────
+# GEE keeps task history for only ~10 days, and the scripts used to print
+# each task's EECU-s to the console only, so the June 2026 range-wide puma
+# run left no cost record (found 2026-10-31). Each launching script now
+# appends one row per finished task (failed ones too: they are charged)
+# to a CSV in its --working_dir. The log accumulates across resumed runs.
+TASK_LOG_COLUMNS = ['logged_at', 'stage', 'task', 'state', 'eecu_s',
+                    'created', 'started', 'finished', 'run_min', 'task_id']
+
+
+def _ms_to_iso(ms):
+    if not ms:
+        return ''
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def task_log_row(status, stage):
+    """One log row from an ee.batch.Task.status() dict."""
+    start, end = status.get('start_timestamp_ms'), status.get('update_timestamp_ms')
+    return {
+        'logged_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+        'stage':     stage,
+        'task':      status.get('description', ''),
+        'state':     status.get('state', ''),
+        'eecu_s':    status.get('batch_eecu_usage_seconds', 0) or 0,
+        'created':   _ms_to_iso(status.get('creation_timestamp_ms')),
+        'started':   _ms_to_iso(start),
+        'finished':  _ms_to_iso(end),
+        'run_min':   round((end - start) / 60000, 2) if start and end else '',
+        'task_id':   status.get('id', ''),
+    }
+
+
+def log_task(path, status, stage):
+    """Append a finished task's measured cost to the CSV at path."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    new = not os.path.exists(path)
+    with open(path, 'a', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=TASK_LOG_COLUMNS)
+        if new:
+            w.writeheader()
+        w.writerow(task_log_row(status, stage))
+
+
+def task_log_total(path):
+    """(rows, EECU-s) logged so far at path, across all runs."""
+    if not os.path.exists(path):
+        return 0, 0.0
+    with open(path, newline='') as f:
+        rows = list(csv.DictReader(f))
+    return len(rows), sum(float(r['eecu_s'] or 0) for r in rows)
+
+
+def log_summary(path):
+    n, eecu = task_log_total(path)
+    return f'EECU log: {path} ({n} tasks, {eecu / 3600:,.2f} EECU-h logged in total)'

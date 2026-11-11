@@ -5,12 +5,50 @@ behaviour of the `sdm_*` scripts, and what the app needs to handle.
 
 - **Compared against:** scaleosdm_gee commit `51d2251`, the version these
   scripts were copied from before the first sync (PR #1).
-- **Current as of:** scaleosdm_gee `1ef0576` (31 Oct 2026). The newest
+- **Current as of:** scaleosdm_gee `6350df7` (11 Nov 2026). The newest
   changes are in the first section below.
 
 The full history and the measurements behind each change are in `CLAUDE.md`
 of the scaleosdm_gee repository (github.com/forest-rev/scaleosdm_gee,
 private).
+
+## Update, 11 Nov 2026: each GEE task's cost is logged to a CSV
+
+Extraction, the MODIS export and wall-to-wall already printed each task's
+EECU-seconds, but only to the console. GEE keeps its task history for about
+10 days, so the real cost of the June 2026 range-wide puma run can no longer
+be recovered. Each script now appends one row per finished task to a CSV in
+`--working_dir`. Failed tasks are included, because GEE charges for them
+too.
+
+| Script | Log file |
+|---|---|
+| `sdm_extraction.py` | `eecu_extraction_{species}_{source}_{scale}m_{model_id}.csv` |
+| `sdm_modis_export.py` | `eecu_export_{species}_{source}_{scale}m_{year}.csv` |
+| `sdm_wall_to_wall.py` | `eecu_prediction_{model_id}_{year}.csv` |
+
+Columns: `logged_at`, `stage` (extraction, the export stage, or
+`prediction_test`/`prediction_full`), `task`, `state`, `eecu_s`, `created`,
+`started`, `finished`, `run_min`, `task_id`. Times are UTC. The log
+accumulates across resumed runs, and each script ends by printing the
+total logged so far, for example:
+
+```
+EECU log: DIR/eecu_prediction_m5_2025.csv (673 tasks, 41.20 EECU-h logged in total)
+```
+
+Tested on one wall-to-wall tile: the logged row matched GEE's own task
+record exactly (63.68 EECU-s, same start and end times).
+
+**New argument:** `--working_dir` on `sdm_modis_export.py` and
+`sdm_wall_to_wall.py` (extraction already had it). It's optional and
+defaults to the current folder. For the GUI: the export and prediction
+wrappers could pass the user's working folder, so the logs land next to the
+other outputs. The app could also show the log total as the run's actual
+cost, next to the estimate printed before launch.
+
+Your `ensure_folder(GEE_ASSETS)` addition in extraction and export is kept;
+this sync merged around it.
 
 ## Update, 31 Oct 2026: fitting saves variable importance
 
@@ -281,6 +319,7 @@ reproduce the old MODIS 250 m behaviour.
 |---|---|
 | Training data (GEE tables, local CSV) | Only `year` and the `--column_train` column are carried over from the occurrence asset. New columns `predictor_source`, `scale` and `gap_years`. HLS and embeddings have different predictor columns: monthly HLS indices, bands A00–A63, and suffixes such as `_30m` and `_10m`. MODIS 250 m column names are unchanged. |
 | `{model_id}_selected_features.csv` | New `fill_value` column. |
+| `eecu_*.csv` logs | New files (11 Nov 2026): measured EECU-s and run times per GEE task, in `--working_dir`. |
 | `{model_id}_rf_importance.csv` | New file (31 Oct 2026): permutation and impurity importance of the final model's predictors. |
 | `{model_id}_rf_summary.csv` | New rows `predictor_source`, `scale` and `gap_years`. The SEDI sign is corrected, so older summaries report SEDI with the wrong sign. |
 | `_selected_features` GEE asset | New properties `predictor_source`, `scale`, `gap_years` and `fill_values` (JSON). |

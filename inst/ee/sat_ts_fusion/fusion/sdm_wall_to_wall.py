@@ -17,7 +17,7 @@ Usage:
       --target_year 2025 [--run_mode full] [--ee_project geersprocessing] ...
 """
 
-import ee, time, argparse, json
+import ee, time, argparse, json, os
 from datetime import datetime
 import predictors as P
 import grid as G
@@ -42,6 +42,8 @@ def parse_args():
     # ── Run control ───────────────────────────────────────────────────────────
     p.add_argument('--run_mode',      type=str, default='test',
                    choices=['test', 'full'])
+    p.add_argument('--working_dir',  type=str, default='.',
+                   help='Folder for the per-task EECU log (created if missing)')
     p.add_argument('--max_concurrent', type=int, default=3,
                    help='Max concurrent GEE batch tasks. Leave headroom '
                         'for other work (default 3).')
@@ -78,6 +80,8 @@ MODEL_ID       = args.model_id
 TARGET_YEAR    = args.target_year
 RUN_MODE       = args.run_mode
 MAX_CONCURRENT = args.max_concurrent
+EECU_LOG       = os.path.join(args.working_dir,
+                              f'eecu_prediction_{MODEL_ID}_{TARGET_YEAR}.csv')
 CRS            = P.CRS
 GEE_ASSETS     = args.gee_assets
 
@@ -160,6 +164,8 @@ def submit_and_wait(task_list, max_concurrent=3, check_interval=60):
         still = []
         for item in running:
             s = item['task'].status()
+            if s['state'] in ('COMPLETED', 'FAILED'):
+                C.log_task(EECU_LOG, s, f'prediction_{RUN_MODE}')
             if s['state'] == 'COMPLETED':
                 eecu = s.get('batch_eecu_usage_seconds', 0)
                 total_eecu += eecu
@@ -179,6 +185,7 @@ def submit_and_wait(task_list, max_concurrent=3, check_interval=60):
 
     print(f'  Completed: {len(completed)} | Failed: {len(failed)} | '
           f'Total EECU-s: {total_eecu:,.1f}')
+    print(f'  {C.log_summary(EECU_LOG)}')
     return completed, failed, total_eecu
 
 # =============================================================================

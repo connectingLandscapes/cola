@@ -26,7 +26,7 @@ Usage:
       --stage export_annual --run_mode full [--scale 250] ...
 """
 
-import ee, time, argparse
+import ee, time, argparse, os
 import predictors as P
 import grid as G
 import cost as C
@@ -56,6 +56,8 @@ def parse_args():
 
     # ── Temporal / spatial ────────────────────────────────────────────────────
     p.add_argument('--gap_years',    type=int, default=2)
+    p.add_argument('--working_dir',  type=str, default='.',
+                   help='Folder for the per-task EECU log (created if missing)')
     p.add_argument('--estimate_only', action='store_true',
                    help='Print the cost estimate for this stage and exit')
     p.add_argument('--tile_degrees', type=float, default=None,
@@ -93,6 +95,8 @@ CRS            = P.CRS
 TILE_DEGREES   = args.tile_degrees or G.auto_tile_degrees(SCALE)
 GEE_ASSETS     = args.gee_assets
 KEEP_INTERMEDIATE = args.keep_intermediate
+EECU_LOG       = os.path.join(args.working_dir,
+                              f'eecu_export_{SPECIES}_{TAG}_{TARGET_YEAR}.csv')
 
 RANGE_ASSET    = args.range_asset or f'{GEE_ASSETS}/{SPECIES}_iucn_range'
 BASE_FOLDER    = f'{GEE_ASSETS}/{SPECIES}_SDM_{TAG}_{TARGET_YEAR}'
@@ -129,6 +133,8 @@ def submit_and_wait(task_list, max_concurrent=3, check_interval=30):
         still = []
         for item in running:
             s = item['task'].status()
+            if s['state'] in ('COMPLETED', 'FAILED'):
+                C.log_task(EECU_LOG, s, STAGE)
             if s['state'] == 'COMPLETED':
                 eecu = s.get('batch_eecu_usage_seconds', 0)
                 total_eecu += eecu
@@ -440,6 +446,7 @@ def main():
         run_gap_fill(tiles, years, max_concurrent=MAX_CONCURRENT)
     elif STAGE == 'reduce_to_metrics':
         run_reduce_to_metrics(tiles, max_concurrent=MAX_CONCURRENT)
+    print(C.log_summary(EECU_LOG))
 
     print(f'\nStage complete. Next: --stage {next_stage()}')
 

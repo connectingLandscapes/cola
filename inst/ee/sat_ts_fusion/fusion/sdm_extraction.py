@@ -110,6 +110,8 @@ OCCURRENCE_ASSET = (args.occurrence_asset or
 EXPORT_FOLDER    = f'{GEE_ASSETS}/{SPECIES}_SDM_{TAG}_exports_{MODEL_ID}'
 LOG_FILE         = os.path.join(WORKING_DIR,
                                 f'completed_batches_{SPECIES}_{TAG}_{MODEL_ID}.txt')
+EECU_LOG         = os.path.join(WORKING_DIR,
+                                f'eecu_extraction_{SPECIES}_{TAG}_{MODEL_ID}.csv')
 
 # Imagery is only loaded within this distance of a batch's points; must
 # exceed the largest kernel radius so neighbourhoods are complete.
@@ -139,6 +141,8 @@ def wait_for_tasks(tasks, check_interval=60):
         still = []
         for task in pending:
             s = task.status()
+            if s['state'] in ('COMPLETED', 'FAILED'):
+                C.log_task(EECU_LOG, s, 'extraction')
             if s['state'] == 'COMPLETED':
                 eecu = s.get('batch_eecu_usage_seconds', 0)
                 print(f"OK {s['description']} ({eecu:.1f} EECU-s)")
@@ -165,6 +169,8 @@ def submit_batch_queue(task_list, max_concurrent=5, check_interval=60,
         still = []
         for item in running:
             s = item['task'].status()
+            if s['state'] in ('COMPLETED', 'FAILED'):
+                C.log_task(EECU_LOG, s, 'extraction')
             if s['state'] == 'COMPLETED':
                 eecu = s.get('batch_eecu_usage_seconds', 0)
                 n = ee.FeatureCollection(item['asset_id']).size().getInfo()
@@ -358,6 +364,7 @@ if __name__ == '__main__':
         wait_for_tasks([item['task']])
         n = ee.FeatureCollection(item['asset_id']).size().getInfo()
         print(f'Rows written: {n}/{n_pts}' + ('' if n == n_pts else '  <-- SHORT'))
+        print(C.log_summary(EECU_LOG))
 
     else:
         is_resume  = (RUN_MODE == 'resume')
@@ -400,5 +407,6 @@ if __name__ == '__main__':
                          for t in completed)
         print(f'\nDone: {len(completed)}/{len(task_list)} batches, '
               f'{total_eecu:,.0f} EECU-s')
+        print(C.log_summary(EECU_LOG))
         if len(completed) < len(task_list):
             print(f'Set --run_mode resume and rerun.')
