@@ -11,11 +11,11 @@ sdm_model_fitting_py(
   ee_project,
   species,
   model_id,
-  modex = "binary",
-  target_col = "presence",
   gee_assets,
   working_dir,
-  local_csv,
+  local_csv = NULL,
+  modex = "binary",
+  target_col = "presence",
   predictor_source = "modis",
   scale = NULL,
   imp_thresh = 0.1,
@@ -37,16 +37,16 @@ sdm_model_fitting_py(
 
 \item{model_id}{String. Unique model run ID, e.g. puma_modis_m2}
 
-\item{modex}{String. One option between 'binary', 'regression', 'multiclass'. Default is 'binary'}
-
-\item{target_col}{String. Column with the absence/presence values, 0 and 1. Default is 'presence'}
-
 \item{gee_assets}{String. Root GEE assets folder (no trailing slash)}
 
 \item{working_dir}{String. Local working directory for model outputs. Skip spcaces.}
 
 \item{local_csv}{String. Path to local training CSV to skip EE asset loading.
 Default: [WORKING_DIR]/[MODEL_ID]_training.csv'}
+
+\item{modex}{String. One option between 'binary', 'regression', 'multiclass'. Default is 'binary'}
+
+\item{target_col}{String. Column with the absence/presence values, 0 and 1. Default is 'presence'}
 
 \item{predictor_source}{String. Must match extraction. Default 'modis'}
 

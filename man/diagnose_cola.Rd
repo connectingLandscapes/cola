@@ -28,7 +28,9 @@ NULL. Prints in console five (5) logs regarding different steps
 Runs some test assessing the correct cola installation
 }
 \examples{
-diagnose_cola()
+if (FALSE){
+  diagnose_cola( )
+}
 }
 \author{
 Ivan Gonzalez <Ivan.Gonzalez@nau.edu>

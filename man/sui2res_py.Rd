@@ -58,6 +58,7 @@ hs <- system.file(package = 'cola', 'sampledata/sampleTif.tif')
  out_sr <- tempfile(fileext = '.tif')
 sr <- sui2res_py(intif = hs, outtif = out_sr, minval = 0, maxval = 1,
     maxout = 10,  shape = 1,  nodata = NULL, prj = 'None')
+library(terra)
 hs_rast <- terra::rast(sr$file)
 plot(hs_rast, main = 'Surface Resistance')
 }

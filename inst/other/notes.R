@@ -34,10 +34,10 @@ library(cola)
 cola::diagnose_cola()
 cola::setup_cola()
 
-cola::setup_cola(COLA_DATA_PATH = 'C:/cola/sessions', COLA_NCORES = 8,
+cola::setup_cola(COLA_DATA_PATH = 'C:/cola/sessions', COLA_NCORES = 8, spyder = TRUE,
                    ask = FALSE, zarr = TRUE, dss = TRUE, cola2 = TRUE, earthranger = TRUE)
 
-cola::setup_cola()
+cola::setup_cola()0
 
 file.edit(file.path(Sys.getenv('HOME'), '.Renviron'))
 .rs.restartR()
@@ -62,8 +62,6 @@ reticulate::miniconda_path()
 miniconda_uninstall()
 
 reticulate::conda_remove('cola')
-
-
 
 if(!require(devtools)){
   install.packages('devtools')
@@ -107,8 +105,13 @@ cola::diagnose_cola()
 library(cola)
 cola::cola_dss()
 
+devtools::source_url('https://github.com/connectingLandscapes/cola/blob/main/R/setup.R?raw=TRUE')
+dss <- source('https://raw.githubusercontent.com/connectingLandscapes/cola/refs/heads/main/inst/app/app.R')
+dss
+"
 
 
+"
 inshp <- 'C:/cola/colaCMT2025080721174905//out_simpts_WRE2025080721182905.shp'
 intif <- 'C:/cola/colaCMT2025080721174905//in_points_RSH2025080721182905.tif'
 outtif <- 'C:/cola/colaCMT2025080721174905//2.tif'
@@ -191,8 +194,6 @@ for (p in pkgs) usethis::use_package(p)   # adds to Imports
 '
 
 '
-dss <- source("https://raw.githubusercontent.com/connectingLandscapes/cola/refs/heads/main/inst/app/app.R")
-dss
 '
 
 

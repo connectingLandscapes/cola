@@ -1,16 +1,16 @@
 #' @title Install  \emph{COLA}
 #' @description Installs cola software. Includes `reticulate` R package, miniconda, cola conda environment and libraries,
 #' and defines the ways R and python should interact
-#' @param envName The environment name. 'cola' by default
-#' @param libs2Install The name of python libraries
-#' @param nSteps The number of steps for printing log in console
-#' @param force Force miniconda installation? Passed to `reticulate::install_miniconda()`
-#' @param yml Use YML file to build the conda environment? Default FALSE
-#' @param ask Ask before installing reticulate, miniconda, and cola conda environment?. Default TRUE. If FALSE, will proceed without asking
-#' @param dss Install cola DSS as well? Default TRUE
+#' @param envName String. The environment name. 'cola' by default
+#' @param libs2Install String. The name of python libraries
+#' @param nSteps Integer, The number of steps for printing log in console
+#' @param force Logical. Force miniconda installation? Passed to `reticulate::install_miniconda()`
+#' @param yml Logical. Use YML file to build the conda environment? Default FALSE
+#' @param ask Logical. Ask before installing reticulate, miniconda, and cola conda environment?. Default TRUE. If FALSE, will proceed without asking
+#' @param dss Logical. Install cola DSS as well? Default TRUE
 #' @param pyVer String. Python version to install
 #' @param spyder Logical. Install spyder-kernel? Useful for running CoLa on Spyder
-#' @param onlyIndividual Try installing libraries one by one? Default FALSE
+#' @param onlyIndividual Logical. Try installing libraries one by one? Default FALSE
 #' @param zarr Logical. Are you planning to use zarr libary? Default TRUE
 #' @param cola2 Logical. Installing CoLa2 python dependencies and enable DSS for it? Default is FALSE
 #' @param updateCola Logical. Update CoLa to a latest python? Default is FALSE
@@ -42,7 +42,8 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
                           'kdepy', 'scikit-image')
                         ,
 
-                        onlyIndividual = FALSE, ask = TRUE,
+                        onlyIndividual = FALSE,
+                        ask = TRUE,
                         dss = TRUE, zarr = TRUE,
                         cola2 = FALSE, earthranger = FALSE,
                         yml = FALSE,
@@ -127,7 +128,7 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
 
   # Fix miniconda / conda bat not found.
   # https://stackoverflow.com/questions/60974507/error-unable-to-find-conda-binary-is-anaconda-installed
-  if ( dir.exists(miniPath) & is.null(miniBase) ){
+  if ( !is.null(miniPath) && dir.exists(miniPath) && is.null(miniBase) ){
     # "C:/Users/Admin/AppData/Local/r-miniconda/" "C:/Users/Admin/miniconda3/condabin/conda.bat"
     (newCondaPath <- gsub('//', '/', gsub('\\', '/', fixed = TRUE, file.path(Sys.getenv('HOMEDRIVE'), Sys.getenv('HOMEPATH'), 'miniconda3/condabin/conda.bat'))))
 
@@ -193,7 +194,7 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
 
   ## Check if miniconda exists
   (miniPath <- tryCatch(reticulate::miniconda_path(), error = function (e) NULL))
-  if ( is.null(miniPath) & dir.exists(miniPath) ){
+  if ( is.null(miniPath) | !dir.exists(ifelse(is.null(miniPath), '', miniPath))  ){
     diagnose_cola()
   }
 
@@ -261,7 +262,7 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
         error = function (e) NULL)) # new fix, avoid name var
       if (!file.exists(pyCola)){
         message(paste0(' Uninstalling corrupt previous installation'))
-        tryCatch(reticulate::conda_remove(envName))
+        try(reticulate::conda_remove(envName))
         (condaLists <- tryCatch( reticulate::conda_list(), error = function (e) NULL))
       }
     }
@@ -354,7 +355,7 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
           if ( isTRUE(user_permission) ) {
             cat (sep = '', '    Updating your Cola version to ', pyVer , ' ... please wait\n')
             reticulate::conda_remove(envname = envName)
-            file.remove(dirname(pyCola))
+            unlink(dirname(pyCola), recursive = TRUE)
             setup_cola(envName = envName,
                        nSteps = nSteps, force = force,
                        yml = yml, onlyIndividual = onlyIndividual, ask = ask,
@@ -395,7 +396,7 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
       if( any(length(possiblePy)) ) {
         (minibat <- file.path(reticulate::miniconda_path(), 'condabin/conda.bat'))
         if( file.exists(minibat) & !(envName %in% unlist(condaLists['name'])) ){
-          cat (sep = '', '    `', envName ,'` was found but in a different path: ', envPath2Add, '\n')
+          cat (sep = '', '    `', envName ,'` was found but in a different path: ', minibat, '\n')
 
           ## Syntax example from reticulate:
           # + "C:/Users/gonza/AppData/Local/r-miniconda/condabin/conda.bat" "install" "--yes" "--name" "cola" "-c" "conda-forge" "pytables"
@@ -777,59 +778,25 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
 
 
       ## Setting cola python as environmental variable
-      Sys.setenv("COLA_PYTHON_PATH" = pyCola)
-      Sys.setenv("COLA_SCRIPTS_PATH" = cola_scripts_path)
-      options("COLA_PYTHON_PATH" = pyCola)
-      options("COLA_SCRIPTS_PATH" = cola_scripts_path)
+      # Sys.setenv("COLA_PYTHON_PATH" = pyCola)
+      # Sys.setenv("COLA_SCRIPTS_PATH" = cola_scripts_path)
+      # options("COLA_PYTHON_PATH" = pyCola)
+      # options("COLA_SCRIPTS_PATH" = cola_scripts_path)
 
       ## Saving paths in .Renviron
       (home <- Sys.getenv("HOME"))
       renv <- file.path(home, ".Renviron")
 
-      if ( file.exists(renv) ) {
-        # Backup original .Renviron before doing anything else here.
-        file.copy(renv, file.path(home, ".Renviron_backup"), overwrite = TRUE)
-      }
-
+      # Renv doesn't exists
       if ( !file.exists(renv) ) {
         file.create(renv)
-        #file.edit( renv )
+        Renviron <- origRenviron <- c("")
+        # file.edit( renv )
+      } else {
+      # Renvexists
+        origRenviron <- readLines(renv)
+        Renviron <- origRenviron
       }
-
-      {
-        # if( !any(grep('COLA_PYTHON_PATH', origRenviron)) ){
-        #
-        #   ## Readfile
-        #   con  <- file(renv, open = "r+")
-        #   lines <- as.character()
-        #   ii <- 1
-        #
-        #   while (TRUE) {
-        #     line <- readLines(con, n = 1, warn = FALSE)
-        #     if (length(line) == 0) {
-        #       break()
-        #     }
-        #     lines[ii] <- line
-        #     ii <- ii + 1
-        #   }
-        #
-        #   # Set EARTHENGINE_PYTHON in .Renviron
-        #   cola_python_line <- paste0('COLA_PYTHON_PATH="', pyCola, '"')
-        #   cola_scripts_line <- paste0('COLA_SCRIPTS_PATH="', cola_scripts_path, '"')
-        #
-        #   system_vars <- c(lines, cola_python_line, cola_scripts_line)
-        #
-        #   writeLines(text = system_vars, con = con)
-        #
-        #   on.exit(close(con), add = TRUE)
-        #   invisible(TRUE)
-        #
-        # } else {
-        # }
-      }
-
-      origRenviron <- readLines(renv)
-      Renviron <- origRenviron
 
       posA <- grep('COLA_PYTHON_PATH', Renviron)
       (posA <- ifelse(length(posA) == 0, length(Renviron) + 1, posA))
@@ -840,46 +807,53 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
       Renviron[posB] <- paste0('COLA_SCRIPTS_PATH="', cola_scripts_path, '"')
 
       pos <- grep('COLA_DATA_PATH', Renviron)
-      # (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
-      if (length(pos) == 0){Renviron[length(Renviron) + 1] <- paste0('COLA_DATA_PATH=', COLA_DATA_PATH)}
+      pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos)
+      #if (length(pos) == 0){Renviron[length(Renviron) + 1] <- paste0('COLA_DATA_PATH=', COLA_DATA_PATH)}
+      Renviron[pos] <- paste0('COLA_DATA_PATH="', COLA_DATA_PATH, '"')
 
       pos <- grep('COLA_NCORES', Renviron)
-      # (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
-      if (length(pos) == 0){Renviron[length(Renviron) + 1] <- paste0('COLA_NCORES=',COLA_NCORES)}
+      (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
+      #if (length(pos) == 0){Renviron[length(Renviron) + 1] <- paste0('COLA_NCORES=',COLA_NCORES)}
+      Renviron[pos] <- paste0('COLA_NCORES=',COLA_NCORES)
 
       pos <- grep('COLA_RAMGB', Renviron)
-      # (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
-      if (length(pos) == 0){Renviron[length(Renviron) + 1] <- paste0('COLA_RAMGB=',COLA_RAMGB)}
-
+      (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
+      #if (length(pos) == 0){Renviron[length(Renviron) + 1] <- paste0('COLA_RAMGB=',COLA_RAMGB)}
+      Renviron[pos] <- paste0('COLA_RAMGB=',COLA_RAMGB)
 
       pos <- grep('COLA_DSS_UPL_MB', Renviron)
-      # (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
-      if (length(pos) == 0){Renviron[length(Renviron) + 1] <- paste0('COLA_DSS_UPL_MB=',COLA_DSS_UPL_MB)}
+      (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
+      #if (length(pos) == 0){Renviron[length(Renviron) + 1] <- paste0('COLA_DSS_UPL_MB=',COLA_DSS_UPL_MB)}
+      Renviron[pos] <- paste0('COLA_DSS_UPL_MB=',COLA_DSS_UPL_MB)
 
       pos <- grep('COLA_VIZ_THRES_PIX', Renviron)
-      # (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
-      if (length(pos) == 0){Renviron[length(Renviron) + 1] <-
-        paste0('COLA_VIZ_THRES_PIX=',format(as.numeric(COLA_VIZ_THRES_PIX), scientific = FALSE))}
+      (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
+      # if (length(pos) == 0){Renviron[length(Renviron) + 1] <-
+      #   paste0('COLA_VIZ_THRES_PIX=',format(as.numeric(COLA_VIZ_THRES_PIX), scientific = FALSE))}
+      Renviron[pos] <- paste0('COLA_VIZ_THRES_PIX=',format(as.numeric(COLA_VIZ_THRES_PIX), scientific = FALSE))
 
       pos <- grep('COLA_VIZ_RES_NCOL', Renviron)
-      # (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
-      if (length(pos) == 0){Renviron[length(Renviron) + 1] <-
-        paste0('COLA_VIZ_RES_NCOL=', format(as.numeric(COLA_VIZ_RES_NCOL), scientific = FALSE))}
+      (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
+      # if (length(pos) == 0){Renviron[length(Renviron) + 1] <-
+      #   paste0('COLA_VIZ_RES_NCOL=', format(as.numeric(COLA_VIZ_RES_NCOL), scientific = FALSE))}
+      Renviron[pos] <- paste0('COLA_VIZ_RES_NCOL=', format(as.numeric(COLA_VIZ_RES_NCOL), scientific = FALSE))
 
       pos <- grep('COLA_VIZ_RES_NROW', Renviron)
-      # (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
-      if (length(pos) == 0){Renviron[length(Renviron) + 1] <-
-        paste0('COLA_VIZ_RES_NROW=', format(as.numeric(COLA_VIZ_RES_NROW), scientific = FALSE))}
+      (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
+      # if (length(pos) == 0){Renviron[length(Renviron) + 1] <-
+      #   paste0('COLA_VIZ_RES_NROW=', format(as.numeric(COLA_VIZ_RES_NROW), scientific = FALSE))}
+      Renviron[pos] <- paste0('COLA_VIZ_RES_NROW=', format(as.numeric(COLA_VIZ_RES_NROW), scientific = FALSE))
 
       pos <- grep('COLA_SERVER', Renviron)
-      # (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
-      if (length(pos) == 0){Renviron[length(Renviron) + 1] <- paste0('COLA_SERVER=', 0)}
+      (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
+      #if (length(pos) == 0){Renviron[length(Renviron) + 1] <- paste0('COLA_SERVER=', 0)}
+      Renviron[pos] <- paste0('COLA_SERVER=', 0)
 
 
       if(cola2){
         pos <- grep('COLA_EE', Renviron)
-        # (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
-        if (length(pos) == 0){Renviron[length(Renviron) + 1] <- 'COLA_EE=1'}
+        (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
+        Renviron[pos] <- paste0('COLA_EE=1')
       }
 
       ## Step6. Earth ranger ----------------------------------------------
@@ -896,7 +870,7 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
 
         # (py_er <- adaptFilePath(subset(lists_conda_er, name == "earthranger")$python))
         (py_er <- adaptFilePath(lists_conda_er$python[grep(x = lists_conda_er[, 'name'], 'earthranger')]))
-        (avLibsER <- reticulate::py_list_packages(envname = 'er', python = py_er)) # envName = 'cola'
+        (avLibsER <- reticulate::py_list_packages(envname = 'earthranger', python = py_er)) # envName = 'cola'
 
         (erLibs <- c('ecoscope', 'geopandas', 'rasterio', 'scipy', 'numpy', 'pyogrio')) # 'pyogrio'
         (erLibs2inst <- erLibs[!erLibs %in% avLibsER$package])
@@ -926,8 +900,27 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
 
       }
 
-      #cat(Renviron, sep = '\n')
-      writeLines(text = Renviron, con = renv)
+      ## Message to print if
+      msg <- paste0("   Add these lines to ", cola::adaptFilePath(renv), ":\n\n", paste(Renviron, collapse = "\n"))
+
+      ## If not interactive, just print
+      if ( !interactive() ) {
+        message(msg); return(invisible(FALSE))
+      } else {
+        if (!isTRUE(utils::askYesNo(paste0("Write COLA settings to ", cola::adaptFilePath(renv), "?")))) {
+          message(msg); return(invisible(FALSE))
+        } else {
+          # Backup + write, only after explicit consent...
+
+          if ( file.exists(renv) ) {
+            # Backup original .Renviron before doing anything else here.
+            file.copy(renv, file.path(home, ".Renviron_backup"), overwrite = TRUE)
+          }
+
+          writeLines(text = Renviron, con = renv)
+        }
+      }
+
       #gcp <- pyCola
       #options('COLA_PYTHON_PATH')
 
@@ -936,7 +929,7 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
       # Sys.getenv(c("COLA_PYTHON_PATH", "COLA_SCRIPTS_PATH"))
       # Sys.setenv(DYLD_FALLBACK_LIBRARY_PATH = new)
       # on.exit(Sys.setenv(DYLD_FALLBACK_LIBRARY_PATH = old), add = TRUE)
-      message ('\t=== Ready to connect landscapes! CoLa installed succesfully ===\n')
+      message ('\n   === Ready to connect landscapes! CoLa installed succesfully ===\n')
 
       if(dss){
         cat (sep = '', '\n  + Extra step   Installing DSS GUI\n\n')
@@ -946,13 +939,13 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
       cat (sep = '', '\n',
            '    Customize your local parameteres by editing the file:\n\t',
            cola::adaptFilePath(file.path(Sys.getenv("HOME"), ".Renviron")), # # '\n\n',
-           '\n    Open it on R/Rstudio with the command:\n',
+           '\n\n    Open it on R/Rstudio with the command:\n',
            '\tfile.edit(file.path(Sys.getenv("HOME"), ".Renviron"))\n\n',
-           '  **  Please restart R to update the new settings  **\n'
+           '    ****  Please restart R to update the new settings  ****\n'
       )
 
       cat (sep = '', '\n',
-           '    You can run .rs.restartR() or rstudioapi::restartSession() for this\n')
+           '    You can run .rs.restartR() or rstudioapi::restartSession() for this.\n')
 
 
       # if (Sys.getenv("RSTUDIO") == "1"){
@@ -1001,7 +994,9 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
 #' @import reticulate
 #' @return NULL. Prints in console five (5) logs regarding different steps
 #' @examples
-#' diagnose_cola()
+#' if (FALSE){
+#'   diagnose_cola( )
+#' }
 #' @author Ivan Gonzalez <Ivan.Gonzalez@@nau.edu>
 #' @author Patrick Jantz <Patrick.Jantz@@gmail.com>
 #'

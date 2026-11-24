@@ -267,11 +267,11 @@ cdpop_mapdensity <- function(py = Sys.getenv("COLA_PYTHON_PATH"),
 #' @title  Run CDPOP model
 #' @description Run CDPOP model
 #' @param py String. Python executable location
-#' @param pyscript String. CDOPOP Python script location
-#' @param inputvars String. CSV parameters file path location. Full path or relative to the CDOPOP Python script
-#' @param agevars String. CSV age file path location. Full path or relative to the CDOPOP Python script
-#' @param cdmat String. CSV cost-distance matrix file path location. Full path or relative to the CDOPOP Python script
-#' @param xy String. CSV XY coordinates file path location. Full path or relative to the CDOPOP Python script
+#' @param pyscript String. CDPOP Python script location
+#' @param inputvars String. CSV parameters file path location. Full path or relative to the CDPOP Python script
+#' @param agevars String. CSV age file path location. Full path or relative to the CDPOP Python script
+#' @param cdmat String. CSV cost-distance matrix file path location. Full path or relative to the CDPOP Python script
+#' @param xy String. CSV XY coordinates file path location. Full path or relative to the CDPOP Python script
 #' @param tempFolder String. Folder where results will be saved
 #' @param prefix String. String added to output folder
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
@@ -711,7 +711,7 @@ quotepath <- function(path, quo = '"')  {
 
 #' @title  Suitability to resistance
 #' @description Transforms suitability to resistance surface
-#' @param py String. Python location or executable. The string used in R command line to activate `cola`. The default versio should point to a conda environment. Might change among computers versions
+#' @param py String. Python location or executable. The string used in R command line to activate `cola`. The default versios should point to a conda environment. Might change among computers versions
 #' @param pyscript String. Python script location
 #' @param intif String. File path to the input raster.
 #' @param outtif String. File path of the output surface resistance
@@ -730,6 +730,7 @@ quotepath <- function(path, quo = '"')  {
 #'  out_sr <- tempfile(fileext = '.tif')
 #' sr <- sui2res_py(intif = hs, outtif = out_sr, minval = 0, maxval = 1,
 #'     maxout = 10,  shape = 1,  nodata = NULL, prj = 'None')
+#' library(terra)
 #' hs_rast <- terra::rast(sr$file)
 #' plot(hs_rast, main = 'Surface Resistance')
 #' @author Ivan Gonzalez <ig299@@nau.edu>
@@ -1363,8 +1364,8 @@ lccJoblib_py <- function(
 #'    A: python script.py inshp intif maxdist ncores crs pazarr dazarr nodeOrderFile nodeIdsFile maxram
 #'    B: python script.py intif outtif dazarr smooth tolerance ncores crs nodeOrderFile nodeIdsFile sci eci
 #' Here an example. Pleas provide full path to all the file arguments:
-#'    /path/to/python /path/to/lcc_hpc1_zarr.py points.shp inputSR.tif out_lcc.tif 150000 5 None temp_pa.zarr temp_da.zarr nodeOrderFile.csv nodeIdsFile.csv 6
-#'    /path/to/python /path/to/lcc_hpc2_zarr.py inputSR.tif out_lcc.tif temp_da.zarr 5 1 4 None nodeOrderFile.csv nodeIdsFile.csv None None
+#'    /path/to/python /path/to/lcc_hpc1_zarr.py points.shp inputSR.tif out_lcc.tif 150000 5 None points.zarr dist.zarr nodeOrderFile.csv nodeIdsFile.csv 6
+#'    /path/to/python /path/to/lcc_hpc2_zarr.py inputSR.tif out_lcc.tif dist.zarr 5 1 4 None nodeOrderFile.csv nodeIdsFile.csv None None
 #'
 #'#' Check more details on the user manual at https://github.com/connectingLandscapes/cola
 #' @param inshp String. Source points File path to the point layer. Spatial point layer (any ORG driver), CSV (X, Y files), or *.xy file
@@ -3410,12 +3411,10 @@ localPoints2ee_py <- function(
     '--ee_project', ee_project,
     '--point_path', cola::adaptFilePath(point_path),
     '--ee_layer', ee_layer,
-    ifelse (!is.null(presence_col), '--presence_col', NA),
-    ifelse (!is.null(presence_col), presence_col, NA),
+    if (!is.null(presence_col)) c('--presence_col', presence_col),
     '--number_abs', num_abs,
     '--abs_method',  abs_meth,
-    ifelse(!is.null(block_size), '--block_size', NA),
-    ifelse(!is.null(block_size), block_size, NA)
+    if(!is.null(block_size)) c('--block_size', block_size)
   ))
 
   (cmd_ <- paste0(
@@ -3772,13 +3771,14 @@ sdm_extract_py <- function(
 sdm_model_fitting_py <- function(
     py = Sys.getenv("COLA_PYTHON_PATH"),
     pyscript = system.file(package = 'cola', 'ee/sat_ts_fusion/fusion/sdm_model_fitting.py'),
-    ee_project, species,
+    ee_project,
+    species,
     model_id,
-    modex = 'binary',
-    target_col = 'presence',
     gee_assets,
     working_dir,
-    local_csv,
+    local_csv = NULL,
+    modex = 'binary',
+    target_col = 'presence',
     predictor_source = 'modis',
     scale = NULL,
     imp_thresh = 0.1,
@@ -3804,7 +3804,7 @@ sdm_model_fitting_py <- function(
     '--target_col', target_col,
     '--gee_assets', gee_assets,
     '--working_dir', working_dir,
-    '--local_csv', local_csv,
+    if (!is.null(local_csv)) c('--local_csv', local_csv),
     '--predictor_source', predictor_source,
     if (!is.null(scale)) c('--scale', scale),
     '--imp_thresh', imp_thresh,
@@ -3981,11 +3981,11 @@ sdm_prediction_py <- function(
     # model_id <- 'A1m1'
     # target_year <- 2025
 
-    outLayer <- paste0(gee_assets, "/", model_id, "_prediction_", target_year, "_tile_p*")
+    outLayer <- paste0(gee_assets, "/", model_id, "_prediction_", target_year, "/", model_id, "_suitability_", target_year, "_tile_p*")
     # [GEE_ASSETS]/[MODEL_ID]_prediction_[TARGET_YEAR]
     # projects/gonzalezivan/assets/cola2/A1m1_prediction_2025/A1m1_suitability_2025_tile_p092_p24
 
-    gee_cmd <- paste0(' /// Check if there is tiles and adapt the path
+    gee_cmd <- paste0(' // Check if there is tiles and adapt the path
     var image = ee.Image("', outLayer,'");
     var stats = image.reduceRegion({
       reducer: ee.Reducer.percentile([1, 99]),
@@ -3995,18 +3995,20 @@ sdm_prediction_py <- function(
       bestEffort: true // Automatically scales up if the region is too large
     });
 
+    print(stats)
+
     var visParams = {
-      min: [val.suitability_p1],
-      max: [val.suitability_p99],
+      min: [stats.get("suitability_p2").getInfo()],
+      max: [stats.get("suitability_p99").getInfo()],
       palette: ["00FFFF", "0000FF"]
     }
     Map.centerObject(image, 8);
-    Map.addLayer(image, visParams, "2-98% Percentile Stretch");
-  }')
+    Map.addLayer(image, visParams, "1-99% Percentile Stretch");
+  }\n')
 
-    cat(' ////   Paste in Google Earth Engine  ', paste(rep('/', 20), collapse = ''), '\n')
+    cat('\n //////   Paste in Google Earth Engine Code Editor ', paste(rep('/', 20), collapse = ''), '\n')
     cat(gee_cmd)
-    cat(' //// End  ', paste(rep('/', 40), collapse = ''), '\n')
+    cat('\n ////// End  ', paste(rep('/', 40), collapse = ''), '\n')
 
   }
 
@@ -4209,8 +4211,9 @@ catandcapt <- function( comm, argss, log_file = NULL, docat = TRUE ) {
 #' @param datefrom String. Date-from, format YYYY-mm-dd
 #' @param dateto String. Date-to, format YYYY-mm-dd
 #' @param subject String. The subject group to analyse (species + study area, as defined in EarthRanger)
+#' @param outshp String. Output full UTM shapefile name
+#' @param outshpll String. Output full latlon shapefile name
 #' @param outtif String. Output full raster file name
-#' @param outshp String. Output full shapefile name
 #' @param spatresinmeters String. Raster resolution in meters of the Kernel density estimation (KDE)
 #' @param dokde Integer. Calculate density kernel raster?  1: yes, 0: no
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
@@ -4228,7 +4231,9 @@ earthRanger_py <- function(
     server, username, pwd,
     datefrom, dateto,
     subject,
-    outtif, outshp,
+    outtif,
+    outshp,
+    outshpll,
     dokde = 0,
     spatresinmeters = 10000,
     show_cml = TRUE, show_result = TRUE,
@@ -4258,6 +4263,7 @@ earthRanger_py <- function(
     '--subject', subject,
     '--outtif', outtif,
     '--outshp', outshp,
+    if (!is.null(outshpll)) c('--outshplatlon', outshpll),
     '--dokde', dokde,
     '--spatresinmeters', spatresinmeters)
 

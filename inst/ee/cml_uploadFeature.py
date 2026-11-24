@@ -61,6 +61,16 @@ presence_col = args.presence_col
 abs_method = args.abs_method
 block_size = args.block_size
 
+# os.chdir('C:/cola/sessions/demo')
+# project_name = 'gonzalezivan'
+# shapefile_path = 'C:/cola/sessions/demo/points.shp'
+# ee_layer = 'projects/gonzalezivan/assets/demo/er_points'
+# number_abs = '100%'
+# presence_col = 'preabs'
+# abs_method = 'background'
+# block_size = None
+
+
 ##  Function: Create folder if doesn't exists
 def ensure_folder(path):
     """Create an Earth Engine folder if it doesn't exist."""
@@ -86,14 +96,14 @@ def main() -> None:
     #shapefile_path = sys.argv[2] # shapefile path
     #ee_layer = sys.argv[3] # ee asset
     #percabs = int(sys.argv[4]) # % of absences based of presences
-    try:
-        eelogpath = str(sys.argv[5]) # 
-        if not os.path.isdir(eelogpath):
-            Path(eelogpath).mkdir(parents=True, exist_ok=True)
-        if not os.path.isdir(eelogpath):
-            eelogpath = ""
-    except IndexError:
-        eelogpath = ""
+    # try:
+    #     eelogpath = str(sys.argv[5]) # 
+    #     if not os.path.isdir(eelogpath):
+    #         Path(eelogpath).mkdir(parents=True, exist_ok=True)
+    #     if not os.path.isdir(eelogpath):
+    #         eelogpath = ""
+    # except IndexError:
+    #     eelogpath = ""
         
         
     # shapefile_path = '/home/shiny/test/anoa66.shp'
@@ -120,7 +130,7 @@ def main() -> None:
       exit(1)
    
     ## Create folder if not existing
-    ensure_folder(os.path.dirname(ee_layer))
+    ensure_folder( os.path.dirname(ee_layer) )
 
 
     # try:
@@ -136,8 +146,9 @@ def main() -> None:
     #%%
     #print('reading')
     # Read the shapefile into a GeoDataFrame
-    gdf = gpd.read_file(shapefile_path)
-    if 'MultiPoint' in list(set(gdf.geom_type)):
+    gdf0 = gpd.read_file(shapefile_path)
+    # type(gdf)
+    if 'MultiPoint' in list(set(gdf0.geom_type)):
         print (' Exploding multipoint')
         # Convert MULTIPOINT to individual POINT features
         from shapely.geometry import MultiPoint
@@ -146,150 +157,153 @@ def main() -> None:
             if geom.geom_type == 'MultiPoint':
                 return list(geom.geoms)
             return [geom]
-        #
+        # gdf0 = explode_multipoints(gdf0)
     #
-    gdf = gdf.explode(index_parts=False)
+    gdf = gdf0.explode(index_parts=False)
     #
     minx, miny, maxx, maxy = gdf.total_bounds
     #
     # Assign preabs column to 0 if not existing
-    if 'preabs' not in gdf.columns:
-        gdf = gdf.assign(preabs=1)
-        print (  ' Creating the missing "preabs" column, assigning 1 to all features')
-    # Create bounding box polygon
-    extent_poly = box(minx, miny, maxx, maxy)
-    gpdbox = gpd.GeoDataFrame(geometry=[extent_poly], crs=gdf.crs)
-    #
-    #
-    # Estimating how many absences
-    if '%' in number_abs:
-        try:
-            numabs = float(number_abs.replace("%", ""))
-            numabs  = int((float(numabs)/100)*gdf.size)
-        except:
-            print( 'No valid percentage. Skipping absences')
-    else:
-        try:
-            numabs = int(number_abs)
-        except:
-            print( 'No valid number. Skipping absences')
-        
-        
-    # Simulate abs
-    if numabs != '0':
-        # bounds = ee.Geometry.Rectangle(extents.values(["longitude_min", "latitude_min", "longitude_max", "latitude_max"]))
-        # bounds = ee.Geometry.Rectangle([minx, miny, maxx, maxy])
-        # refimage = ee.Image("USGS/SRTMGL1_003").clip(bounds)
-        # extabs = refimage.sample(scale=30, numPixels=percabs, geometries=True)
-        from shapely.geometry import Polygon
-        # x = 3, 4; y = -1, 1
-        # s = gpd.GeoSeries([Polygon([(3, -1), (4, -1), (4, 1), (3, 1)])])
-        
-        if abs_method == 'background':
-            0
-        elif abs_method == 'blocks':
-            1
-        elif abs_method == 'environmental':
-            2
-        #
-        pol = gpd.GeoSeries([Polygon([(minx, miny), (maxx, miny), (maxx, maxy), (minx, maxy)])])
-        extabs = pol.sample_points(size = numabs )
-        abspts = gpd.GeoDataFrame(geometry=extabs, crs=gdf.crs).explode(index_parts=True)
-        abspts = abspts.assign(preabs=0)
-        
-        # abspts.plot()
-        print (  ' Creating ' + str(numabs ) +' absences, assigning 0 to all new features in the "preabs" column')
-        gdf = pd.concat([gdf, abspts], ignore_index=True)
-        # gdf2.plot(c=gdf2['preabs']+1) 
-        gdf.to_file(shapefile_path.replace(".shp", "and" + str(numabs) + "simabs.shp") )
-        print (  ' Writing file ')
-    #    
-    # Convert it into geo-json 
-    json_df = json.loads(gdf.explode(index_parts=False).to_json())
-    json_box = json.loads(gpdbox.explode(index_parts=False).to_json())
-    #
-    #    
-    # create a gee object with geemap
-    # ee_object = geemap.geojson_to_ee(json_df) # old - no working
-    ee_object = ee.FeatureCollection(json_df)
-    #ee_object = geemap.shp_to_ee(shapefile_path)
-    #ee_object = geemap.geopandas_to_ee(json_df)
-    #ee_object = geemap.geopandas_to_ee(gdf)
-    #ee_box = geemap.geojson_to_ee(json_box) # old - no working
-    ee_box = ee.FeatureCollection(json_box)
-    #
-    #
-    # upload this object to earthengine
-    #asset = os.path.join(folder, asset_name)
-    #
-    #%%
-    #create and launch the task
-    task_config = {
-        'collection': ee_object, 
-        'description':'Uploading shapefile', # + ee_layer, #+ hapefile_path,
-        'assetId': ee_layer.replace('.shp', '')
-    }
-    #
-    box_tax_config = {
-        'collection': ee_box, 
-        #'description':'Uploading box '+ee_layer,
-        'description':'Uploading box',
-        'assetId': ee_layer.replace('.shp', '')+'_box'
-    }
-    #
-    try:
-      print(task_config)
-      task = ee.batch.Export.table.toAsset(**task_config)
-      task.start()
-      print(' ++ Upload submitted: ', task)
-      if not eelogpath == "":
-          ect.writeTask(task, eelogpath)
-    except Exception as e:
-      # Handle errors (e.g., asset doesn't exist)
-      print(' ERROR, task not initialized: ')
-      print(e)
-      return False
-    
-      
-    try:
-      print(box_tax_config)
-      taskbox = ee.batch.Export.table.toAsset(**box_tax_config)
-      taskbox.start()
-      print(' ++ Upload box submitted: ', taskbox)
-      if not eelogpath == "":
-          ect.writeTask(taskbox, eelogpath)
-    except Exception as e:
-      # Handle errors (e.g., asset doesn't exist)
-      print(' ERROR, box task not initialized: ')
-      print(e)
-      return False
-    
-    
-    # params2  = {
-        #     'id': ee_layer.replace('.shp', 'Ingest'),
-        #     'description':'testfromTableIng',
-        #     'assetId': ee_layer.replace('.shp', '')
-        # }
+    if presence_col not in gdf.columns:
+        #gdf = gdf.assign(preabs=1)
+        # type( gdf )
+        gdf[presence_col] = 1 
+        print (  f' Creating the missing presence/absence column. Creating "{presence_col}" column, assigning 1 to all features')
         # 
-        # idx = ee.data.newTaskId()
-        # ee.data.startTableIngestion(request_id = idx, params2, allow_overwrite=False)
-    
-        # manifest = {
-        #   'name': 'projects/my-project/assets/asset-name',
-        #   'tilesets': [
-        #     {
-        #       'sources': [
-        #         {
-        #           'uris': [
-        #             'gs://my-bucket/filename.tif'
-        #           ]
-        #         }
-        #       ]
-        #     }
-        #   ]
-        # }
-        # ee.data.startIngestion(None, manifest)
-  
+    #
+    if 'year' not in gdf.columns:
+        #gdf = gdf.assign(preabs=1)
+        print (  ' WARNING: "year" column not found. The script will not continue')
+        print (  ' This isssue can cause problems and not reflect the reality.')
+    else:
+        # Create bounding box polygon
+        extent_poly = box(minx, miny, maxx, maxy)
+        gpdbox = gpd.GeoDataFrame(geometry=[extent_poly], crs=gdf.crs)
+        #
+        # Estimating how many absences
+        if '%' in number_abs:
+            try:
+                numabs = float(number_abs.replace("%", ""))
+                numabs  = int((float(numabs)/100)*gdf.size)
+            except:
+                print( 'No valid percentage. Skipping absences')
+        else:
+            try:
+                numabs = int(number_abs)
+            except:
+                print( 'No valid number. Skipping absences')
+        #            
+        # Simulate abs
+        if numabs != '0':
+            # bounds = ee.Geometry.Rectangle(extents.values(["longitude_min", "latitude_min", "longitude_max", "latitude_max"]))
+            # bounds = ee.Geometry.Rectangle([minx, miny, maxx, maxy])
+            # refimage = ee.Image("USGS/SRTMGL1_003").clip(bounds)
+            # extabs = refimage.sample(scale=30, numPixels=percabs, geometries=True)
+            from shapely.geometry import Polygon
+            # x = 3, 4; y = -1, 1
+            # s = gpd.GeoSeries([Polygon([(3, -1), (4, -1), (4, 1), (3, 1)])])
+            if abs_method == 'background':
+                0
+            elif abs_method == 'blocks':
+                1
+            elif abs_method == 'environmental':
+                2
+            #
+            print (  f' Creating {str(numabs)} absences, assigning 0 to all new features in the "{presence_col}" column')
+            pol = gpd.GeoSeries([Polygon([(minx, miny), (maxx, miny), (maxx, maxy), (minx, maxy)])])
+            extabs = pol.sample_points(size = numabs )
+            abspts = gpd.GeoDataFrame(geometry=extabs, crs=gdf.crs).explode(index_parts=True)
+            abspts[presence_col] = 0
+            abspts['year'] = min(gdf['year'])
+            print (  ' Assiging' + str(min(gdf['year']) ) +' as absences year')
+            gdf = pd.concat([gdf, abspts], ignore_index=True)#.fillna('NA')
+            # type(gdf)
+            # abspts.plot()
+            # gdf2.plot(c=gdf2['preabs']+1) 
+            gdf.to_file(shapefile_path.replace(".shp", "and" + str(numabs) + "simabs.shp") )
+            print (  ' Writing file ')
+        #    
+        # Convert it into geo-json 
+        json_df = json.loads(gdf.explode(index_parts=False).to_json())
+        json_box = json.loads(gpdbox.explode(index_parts=False).to_json())
+        #    
+        # create a gee object with geemap
+        # ee_object = geemap.geojson_to_ee(json_df) # old - no working
+        ee_object = ee.FeatureCollection(json_df)
+        #ee_object = geemap.shp_to_ee(shapefile_path)
+        #ee_object = geemap.geopandas_to_ee(json_df)
+        #ee_object = geemap.geopandas_to_ee(gdf)
+        #ee_box = geemap.geojson_to_ee(json_box) # old - no working
+        ee_box = ee.FeatureCollection(json_box)
+        #
+        #
+        # upload this object to earthengine
+        #asset = os.path.join(folder, asset_name)
+        #
+        #%%
+        #create and launch the task
+        task_config = {
+            'collection': ee_object, 
+            'description':'Uploading shapefile', # + ee_layer, #+ hapefile_path,
+            'assetId': ee_layer.replace('.shp', '')
+        }
+        #
+        box_tax_config = {
+            'collection': ee_box, 
+            #'description':'Uploading box '+ee_layer,
+            'description':'Uploading box',
+            'assetId': ee_layer.replace('.shp', '')+'_box'
+        }
+        #
+        try:
+          task = ee.batch.Export.table.toAsset(**task_config)
+          task.start()
+          print(' ++ Points upload submitted: ', task)
+          print(task_config)
+          #if not eelogpath == "":
+          #    ect.writeTask(task, eelogpath)
+        except Exception as e:
+          # Handle errors (e.g., asset doesn't exist)
+          print(' ERROR, task not initialized: ')
+          print(e)
+          return False
+        #
+        try:
+          taskbox = ee.batch.Export.table.toAsset(**box_tax_config)
+          taskbox.start()
+          print(' ++ Box upload submitted: ', taskbox)
+          print(box_tax_config)
+          #if not eelogpath == "":
+          #    ect.writeTask(taskbox, eelogpath)
+        except Exception as e:
+          # Handle errors (e.g., asset doesn't exist)
+          print(' ERROR, box task not initialized: ')
+          print(e)
+          return False
+        
+        # params2  = {
+            #     'id': ee_layer.replace('.shp', 'Ingest'),
+            #     'description':'testfromTableIng',
+            #     'assetId': ee_layer.replace('.shp', '')
+            # }
+            # 
+            # idx = ee.data.newTaskId()
+            # ee.data.startTableIngestion(request_id = idx, params2, allow_overwrite=False)
+            # manifest = {
+            #   'name': 'projects/my-project/assets/asset-name',
+            #   'tilesets': [
+            #     {
+            #       'sources': [
+            #         {
+            #           'uris': [
+            #             'gs://my-bucket/filename.tif'
+            #           ]
+            #         }
+            #       ]
+            #     }
+            #   ]
+            # }
+            # ee.data.startIngestion(None, manifest)
 # End function
 
 if __name__ == "__main__":

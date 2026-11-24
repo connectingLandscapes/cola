@@ -15,6 +15,7 @@ earthRanger_py(
   subject,
   outtif,
   outshp,
+  outshpll,
   dokde = 0,
   spatresinmeters = 10000,
   show_cml = TRUE,
@@ -41,7 +42,9 @@ earthRanger_py(
 
 \item{outtif}{String. Output full raster file name}
 
-\item{outshp}{String. Output full shapefile name}
+\item{outshp}{String. Output full UTM shapefile name}
+
+\item{outshpll}{String. Output full latlon shapefile name}
 
 \item{dokde}{Integer. Calculate density kernel raster?  1: yes, 0: no}
 

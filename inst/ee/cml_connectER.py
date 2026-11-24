@@ -62,7 +62,8 @@ def parse_args():
                    help='Initital date, format YYYY-mm-dd')
     p.add_argument('--dateto', type=str,  required=True,help='Final date, format YYYY-mm-dd')
     p.add_argument('--subjectgroup',  type=str, required=True, help = 'The subject group to analyse (species + study area, as defined in EarthRanger)')
-    p.add_argument('--outshp', type=str, required=True, help = 'Local full file name where points will be saved')
+    p.add_argument('--outshp', type=str, required=True, help = 'Local full file name where projected points will be saved')
+    p.add_argument('--outshplatlon', type=str, required=False, default=None, help = 'Local full file name where latlon points will be saved')
     p.add_argument('--outtif', type=str, required=True, help = 'Local file full name where KDE raster will be saved')
     p.add_argument('--dokde',  type=int, required=True,
                    help='Calculate the Kernel density estimation (KDE), 1:yes, 0:no')
@@ -79,6 +80,7 @@ DATE_FROM = args.datefrom
 DATE_TO = args.dateto
 SUBJECT_GROUP = args.subjectgroup
 OUTPUT_SHP = args.outshp
+OUTPUT_SHPLL = args.outshplatlon
 OUTPUT_TIF = args.outtif
 KDE_RES_M = args.spatresinmeters
 DO_KDE = args.dokde
@@ -299,21 +301,29 @@ def main():
         # Pull live data from EarthRanger
         gdf          = pull_tracking_data(ER_SERVER, ER_USERNAME, ER_PASSWORD,
                                           SUBJECT_GROUP, DATE_FROM, DATE_TO)
-        gdf_utm, epsg = reproject_utm(gdf)
-        # Export CoLa-ready inputs
-        
-        geocols = list(gdf_utm.columns)
+        geocols = list(gdf.columns)
         colyy = [c for c in geocols if c.startswith("recorded_a")]
-        gdf_utm['year'] = gdf_utm[colyy].apply(lambda r: r.astype(str).str[:4].astype(int)) 
-        
+        gdf['year'] = gdf[colyy].apply(lambda r: r.astype(str).str[:4].astype(int)) 
+
+        gdf_utm, epsg = reproject_utm(gdf)
+                
+        # Export CoLa-ready inputs
         try:
             shp_path = export_points(gdf_utm, OUTPUT_SHP, safe_name)
+            if OUTPUT_SHPLL is not None:
+                shpll_path = export_points(gdf, OUTPUT_SHPLL, safe_name)
         except Exception as exc:
             print(" -- Could not save to %s (%s). Using fallback.", OUTPUT_SHP, safe_name)
+            print(" --- Here the exception: ", exc)
             from pathlib import Path
             safe_name = str(Path.home()) + '/er_' + datetime.now().strftime("%Y%m%d_%H%M%S") + '.gpkg'
+            safe_namell = str(Path.home()) + '/er_' + datetime.now().strftime("%Y%m%d_%H%M%S") + '_latlon.gpkg'
             gdf_utm.to_file(safe_name)  # if this fails too, the error is raised
             print("  -- Saving layer in: %s", safe_name)
+            if OUTPUT_SHPLL is not None:
+                    gdf.to_file(safe_namell)  # if this fails too, the error is raised
+                    print("  -- Saving latlon layer in: %s", safe_namell)
+
             if DO_KDE == 1:
                 OUTPUT_TIF = args.outtif
                 OUTPUT_TIF = str(Path.home()) + '/er_' + datetime.now().strftime("%Y%m%d_%H%M%S") + '.tif'
@@ -321,7 +331,10 @@ def main():
         print(f"""
 {"═" * 60}
  Done. CoLa inputs ready:
-     Source points shapefile    : {shp_path}""")    
+  Source points shapefile: {shp_path}""")
+        if OUTPUT_SHPLL is not None:
+            print(f"""Source lat-lon points shapefile: {shpll_path}""")
+      
         if DO_KDE == 1:
             try:
                 OUTPUT_TIF = args.outtif
@@ -329,7 +342,6 @@ def main():
                 # print(f"Habitat suitability raster : {OUTPUT_TIF}")
             except: 
                 print("Could not save raster to %s ", OUTPUT_TIF)
-                
         #
         #
         print("═" * 60 + "\n")
