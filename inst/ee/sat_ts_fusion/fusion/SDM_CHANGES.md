@@ -93,6 +93,32 @@ model ID unless `--overwrite`.
 `sdm_model_fitting_py()` has the four new arguments (named, after
 `categorical_threshold`); the GUI's three calls don't need to change.
 
+### Comparing other methods on the same folds
+
+`{model_id}_cv_predictions.csv` holds the train/test split. Each row is
+one point, and `row` is its row in `{model_id}_training.csv` (checked on
+the puma MODIS data: all 2,876 rows match by coordinates and presence).
+For fold k, the test set is the points with `fold == k` and the training
+set is all the others. To compare another method on the same split:
+
+- **Use the training CSV that produced the fold file.** Reloading it from
+  GEE can change the row order. With the same CSV, `--cv_block_km` and
+  `--cv_folds`, the folds come out the same every time (fixed seed).
+- **Variable selection used all points**, including each fold's test
+  points. A method that uses the model's selected predictors
+  (`{model_id}_selected_features.csv`) gets the same small advantage, so
+  the comparison is consistent but every score is a little optimistic.
+  For a strict comparison, fit with `--nested_cv`:
+  `{model_id}_nested_cv_features.csv` then lists the predictors each fold
+  chose from its training points alone. A method that selects its own
+  predictors should also select within each fold's training points.
+- **Score every method the same way** on the held-out rows, against
+  `cv_pred` (or `nested_cv_pred`). AUC is the steadiest. ORSS depends on
+  a threshold and is noisier, so if you use it, pick the threshold the
+  same way for all methods.
+- **For a single train/test split** rather than 5 folds, use fold 0 as
+  the test set. Its scores vary more than the 5-fold average.
+
 ### For the GUI
 
 - **Show the blocked-CV score** (`metric_blockcv` in the summary) as the
