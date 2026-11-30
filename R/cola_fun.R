@@ -3749,6 +3749,15 @@ sdm_extract_py <- function(
 #' @param scale Integer. Must match extraction; NULL for the source's native resolution.
 #' @param imp_thresh Float. Relative importance threshold for feature pruning. Default is 0.10
 #' @param categorical_threshold Integer. Max unique values to treat a variable as categorical. Default is 20
+#' @param cv_folds Integer. Folds for spatially blocked cross-validation of the final model
+#' (reporting only; 0 skips it, and then held-out importance too). Default 5
+#' @param cv_block_km Numeric. Block size (km) for blocked CV. Provisional default 100
+#' @param nested_cv Logical. Also run nested blocked CV, which re-runs variable selection
+#' inside each fold: the honest accuracy estimate, but fitting takes about cv_folds times
+#' longer. Reporting only. Default FALSE
+#' @param cost_tiebreak Logical. Among highly correlated candidate predictors keep the one
+#' cheapest to predict in GEE (MODIS: finer kernel scales). FALSE reproduces models fitted
+#' before 2026-11-30. Default TRUE
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
 #' @param show_result Logical. Print the command line result? Default TRUE
 #' @param dry_run Logical. Only create the command line and not run it. Default FALSE
@@ -3764,6 +3773,12 @@ sdm_extract_py <- function(
 #' OUTPUT_FEATURES = [WORKING_DIR]/[MODEL_ID]_selected_features.csv
 #' OUTPUT_SIZING   = [WORKING_DIR]/[MODEL_ID]_rf_sizing.csv
 #' OUTPUT_SUMMARY  = [WORKING_DIR]/[MODEL_ID]_rf_summary.csv
+#' OUTPUT_IMPORTANCE = [WORKING_DIR]/[MODEL_ID]_rf_importance.csv (one row per predictor:
+#'   readable label, unit, theme, held-out importance share, effect shape)
+#' OUTPUT_IMP_GROUPS = [WORKING_DIR]/[MODEL_ID]_importance_groups.csv (by theme, scale, variable)
+#' OUTPUT_ALE      = [WORKING_DIR]/[MODEL_ID]_ale.csv and _ale.png (effect curves)
+#' OUTPUT_CV       = [WORKING_DIR]/[MODEL_ID]_cv_predictions.csv (blocked-CV predictions)
+#' OUTPUT_NESTED_FEATURES = [WORKING_DIR]/[MODEL_ID]_nested_cv_features.csv (nested_cv only)
 #' @author Ivan Gonzalez <ig299@@nau.edu>
 #' @author Patrick Jantz <Patrick.Jantz@@gmail.com>
 #' @export
@@ -3783,6 +3798,10 @@ sdm_model_fitting_py <- function(
     scale = NULL,
     imp_thresh = 0.1,
     categorical_threshold = 20,
+    cv_folds = 5,
+    cv_block_km = 100,
+    nested_cv = FALSE,
+    cost_tiebreak = TRUE,
     overwrite = FALSE,
     show_cml = TRUE, show_result = TRUE,
     dry_run = FALSE){
@@ -3809,6 +3828,10 @@ sdm_model_fitting_py <- function(
     if (!is.null(scale)) c('--scale', scale),
     '--imp_thresh', imp_thresh,
     '--categorical_threshold', categorical_threshold,
+    '--cv_folds', cv_folds,
+    '--cv_block_km', cv_block_km,
+    if (isTRUE(nested_cv)) '--nested_cv',
+    if (!isTRUE(cost_tiebreak)) '--no_cost_tiebreak',
     if (isTRUE(overwrite)) '--overwrite'
   )
 

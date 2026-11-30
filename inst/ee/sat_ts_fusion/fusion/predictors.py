@@ -282,6 +282,98 @@ def static_layers(year):
     return cont, cat
 
 
+TERRAIN_BANDS = ['elevation', 'slope', 'chili', 'mtpi']
+
+
+def predictor_theme(band):
+    """Theme of a predictor band, for grouped importance: 'climate',
+    'terrain', 'land cover', 'human', 'vegetation index' (MODIS/HLS
+    metrics), 'embedding', or 'other'. Keep in step with static_layers()."""
+    b = base_name(band)
+    if re.fullmatch(r'bio\d\d', b):
+        return 'climate'
+    if b in TERRAIN_BANDS:
+        return 'terrain'
+    if b.startswith('lcluc_'):
+        return 'land cover'
+    if b == 'pop_density':
+        return 'human'
+    if b in METRIC_BANDS:
+        return 'vegetation index'
+    if b in EMBED_BANDS:
+        return 'embedding'
+    return 'other'
+
+
+# Readable names for reports: base band -> (label, unit, factor), where
+# stored value x factor is in `unit`. WorldClim V1 stores temperatures in
+# 0.1 degC, and temperature seasonality as SD x 100 of those 0.1 degC
+# values, so SD in degC = value / 1000 (puma m2 values reach ~6000, i.e.
+# 6 degC; / 100 would give an impossible 60 degC SD, seen 2026-11-30);
+# MODIS and HLS NDVI/EVI are stored x 10000 (hls_masked_vi, MOD13Q1).
+# Kernel-scale values are neighbourhood means of the same units, so the
+# lcluc class bands become the fraction of the neighbourhood in the class.
+_BIO = {
+    'bio01': ('Annual mean temperature', '°C', 0.1),
+    'bio02': ('Mean diurnal temperature range', '°C', 0.1),
+    'bio03': ('Isothermality', '%', 1),
+    'bio04': ('Temperature seasonality (SD)', '°C', 0.001),
+    'bio05': ('Max temperature of warmest month', '°C', 0.1),
+    'bio06': ('Min temperature of coldest month', '°C', 0.1),
+    'bio07': ('Annual temperature range', '°C', 0.1),
+    'bio08': ('Mean temperature of wettest quarter', '°C', 0.1),
+    'bio09': ('Mean temperature of driest quarter', '°C', 0.1),
+    'bio10': ('Mean temperature of warmest quarter', '°C', 0.1),
+    'bio11': ('Mean temperature of coldest quarter', '°C', 0.1),
+    'bio12': ('Annual precipitation', 'mm', 1),
+    'bio13': ('Precipitation of wettest month', 'mm', 1),
+    'bio14': ('Precipitation of driest month', 'mm', 1),
+    'bio15': ('Precipitation seasonality (CV)', '%', 1),
+    'bio16': ('Precipitation of wettest quarter', 'mm', 1),
+    'bio17': ('Precipitation of driest quarter', 'mm', 1),
+    'bio18': ('Precipitation of warmest quarter', 'mm', 1),
+    'bio19': ('Precipitation of coldest quarter', 'mm', 1),
+}
+_OTHER = {
+    'elevation': ('Elevation', 'm', 1),
+    'slope': ('Slope', 'degrees', 1),
+    'chili': ('Heat load (CHILI)', 'index', 1),
+    'mtpi': ('Topographic position (mTPI)', 'index', 1),
+    'pop_density': ('Population', 'people per 100 m cell', 1),
+    'lcluc_short_veg': ('Short vegetation', 'fraction', 1),
+    'lcluc_trees': ('Trees', 'fraction', 1),
+    'lcluc_wet_short': ('Wetland short vegetation', 'fraction', 1),
+    'lcluc_wet_trees': ('Wetland trees', 'fraction', 1),
+    'lcluc_water': ('Water', 'fraction', 1),
+    'lcluc_cropland': ('Cropland', 'fraction', 1),
+    'lcluc_builtup': ('Built-up', 'fraction', 1),
+    'lcluc_terra_short_pct': ('Short vegetation cover', '%', 1),
+    'lcluc_wet_short_pct': ('Wetland short vegetation cover', '%', 1),
+    'lcluc_terra_ht': ('Tree height', 'm', 1),
+    'lcluc_wet_ht': ('Wetland tree height', 'm', 1),
+}
+_VI_STAT = {'p25': '25th percentile', 'p50': 'median', 'p75': '75th percentile',
+            'amp': 'amplitude'}
+
+
+def predictor_label(band):
+    """(readable label with scale, unit, factor) for a predictor band;
+    stored value x factor is in unit. Unknown bands keep their name."""
+    b = base_name(band)
+    m = SCALE_SUFFIX_RE.search(band)
+    sfx = f', {m.group(1)}' if m else ''
+    if b in _BIO or b in _OTHER:
+        label, unit, factor = {**_BIO, **_OTHER}[b]
+    elif b in METRIC_BANDS:
+        idx, stat = b.split('_')
+        label, unit, factor = f'{idx} {_VI_STAT[stat]}', idx, 1e-4
+    elif b in EMBED_BANDS:
+        label, unit, factor = f'Embedding dimension {int(b[1:])}', 'unitless', 1
+    else:
+        label, unit, factor = b, '', 1
+    return f'{label}{sfx}', unit, factor
+
+
 def assemble_stack(source, source_metrics, year, scale, crs=CRS):
     """Full predictor stack. `source_metrics` is the imagery-source image
     (MODIS metrics computed in memory for training, or read from exported

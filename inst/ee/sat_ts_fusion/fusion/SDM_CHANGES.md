@@ -5,12 +5,102 @@ behaviour of the `sdm_*` scripts, and what the app needs to handle.
 
 - **Compared against:** scaleosdm_gee commit `51d2251`, the version these
   scripts were copied from before the first sync (PR #1).
-- **Current as of:** scaleosdm_gee `c21bf57` (11 Nov 2026). The newest
+- **Current as of:** scaleosdm_gee `f8ebc32` (30 Nov 2026). The newest
   changes are in the first section below.
 
 The full history and the measurements behind each change are in `CLAUDE.md`
 of the scaleosdm_gee repository (github.com/forest-rev/scaleosdm_gee,
 private).
+
+## Update, 30 Nov 2026: fitting reports realistic accuracy, prefers cheaper predictors and explains effects
+
+Three changes to `sdm_model_fitting.py`. It now imports three new files,
+`spatial_cv.py`, `selection.py` and `interpret.py`, which are in this
+folder (no Earth Engine calls in any of them). The conda environment
+already has what they need (scikit-learn, scipy, matplotlib).
+
+### 1. Spatially blocked cross-validation (reporting only)
+
+The fit's accuracy so far was out-of-bag (OOB). Neighbouring occurrence
+points share predictor values, so OOB is scored on points next to the
+training points and overstates accuracy. Fitting now also splits the
+points into square blocks (100 km by default), holds out whole blocks in
+5 folds, and reports accuracy on the held-out blocks. The exported model
+is unchanged. On the puma MODIS training set (2,876 points), OOB ORSS
+0.75 against blocked-CV ORSS 0.56 (AUC 0.70).
+
+Needs point coordinates in the training data. Fitting now keeps them when
+loading from GEE; a cached `{model_id}_training.csv` from before 29 Nov
+has none, so blocked CV is skipped with a note (delete the CSV to reload).
+
+The optional **nested** blocked CV (`--nested_cv`) also re-runs variable
+selection inside each fold, so the held-out blocks play no part in
+choosing predictors. It's the most realistic estimate but makes fitting
+about 5 times longer. Puma test set: OOB 0.82, blocked 0.72, nested 0.57.
+
+### 2. Cheaper predictors when two are near-duplicates
+
+Selection already dropped one of any two candidates correlated above
+0.8. It now keeps the one that's cheaper to predict in GEE: a static
+layer before the first imagery predictor, and for MODIS a 250 m metric
+before the same metric smoothed at 1, 5 or 10 km. Tested on the puma
+MODIS data: same accuracy (AUC within 0.003), and the changed selections
+cost 39% less to predict on the test tile (measured, 1,470 vs 894
+EECU-s). HLS and embeddings only get the static-first rule until their
+costs are measured. Refits will therefore select slightly different
+predictors from before; `--no_cost_tiebreak` gives the old behaviour.
+
+### 3. Importance and effect curves (STEP 5d)
+
+- **Importance is now measured on the held-out blocks** rather than the
+  training rows, so it no longer rewards what the forest memorised.
+  Predictors are also shuffled in groups, by theme (climate, terrain,
+  land cover, human, vegetation index, embedding) and by scale. Group
+  results are steadier than single predictors, which change between
+  folds.
+- **Effect curves (ALE)** show how presence probability changes across
+  each predictor's range, for the final model and each fold model.
+- **A one-word shape** per predictor (increasing, decreasing, peaked,
+  U-shaped, mixed, flat) is reported only when at least 3 of the 5 fold
+  models agree; otherwise it says `uncertain`.
+
+Adds about 2 minutes on the puma MODIS data.
+
+### New outputs in `--working_dir`
+
+| File | Contents |
+|---|---|
+| `{model_id}_rf_importance.csv` | Changed: now sorted by `heldout_rank`. New columns `label` (e.g. "Mean temperature of wettest quarter, 10km"), `unit`, `theme`, `scale`, `heldout_importance`, `heldout_pct` (share of total), `heldout_importance_sd`, `heldout_fold_sd`, `ale_range`, `shape`, `shape_final`, `shape_agreement`. The training-row columns from 31 Oct are kept. |
+| `{model_id}_importance_groups.csv` | Importance by `group_type` (feature, variable, theme, scale). |
+| `{model_id}_ale.png` | Figure of the effect curves, most important predictor first, with readable names and units. |
+| `{model_id}_ale.csv` | The curves' values (stored units; the figure converts e.g. WorldClim °C x 10 to °C). |
+| `{model_id}_cv_predictions.csv` | Per point: block, fold, held-out and OOB predictions (and nested, if run). |
+| `{model_id}_nested_cv_features.csv` | With `--nested_cv`: the predictors each fold chose. |
+| `{model_id}_rf_summary.csv` | New rows: `cost_tiebreak`, `cv_*`, `metric_blockcv*`, `blockcv_*` and `oob_*` metrics, `metric_nestedcv*`, `heldout_importance_metric`, `heldout_importance_baseline`. |
+
+All of these count as existing outputs that stop a refit under the same
+model ID unless `--overwrite`.
+
+### New arguments
+
+| Script argument | Wrapper argument | Default |
+|---|---|---|
+| `--cv_folds` | `cv_folds` | 5 (0 skips blocked CV and held-out importance) |
+| `--cv_block_km` | `cv_block_km` | 100 (provisional) |
+| `--nested_cv` | `nested_cv` | off / `FALSE` |
+| `--no_cost_tiebreak` | `cost_tiebreak` | tie-break on / `TRUE` |
+
+`sdm_model_fitting_py()` has the four new arguments (named, after
+`categorical_threshold`); the GUI's three calls don't need to change.
+
+### For the GUI
+
+- **Show the blocked-CV score** (`metric_blockcv` in the summary) as the
+  model's accuracy, rather than OOB `metric_final`, which is optimistic.
+- **A "nested CV (slower)" checkbox** in the fitting panels, passing
+  `nested_cv = TRUE`.
+- **After a fit, show `{model_id}_ale.png`**, plus a short table from
+  `{model_id}_rf_importance.csv`: `label`, `heldout_pct`, `shape`.
 
 ## Update, 11 Nov 2026: each GEE task's cost is logged to a CSV
 
@@ -84,7 +174,8 @@ predictor, most important first:
 | `impurity_importance` | the random forest's built-in importance, for comparison |
 
 The importance is measured on the training data, so use it to rank
-predictors rather than as an absolute effect size. The two measures can
+predictors rather than as an absolute effect size. (Superseded 30 Nov
+2026: see the held-out importance above.) The two measures can
 disagree: in the puma MODIS model, elevation and bio06 rank 2nd–3rd by
 impurity but 11th–13th by permutation, probably because correlated climate
 predictors stand in for them.
