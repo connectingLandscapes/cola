@@ -3491,6 +3491,9 @@ localPoints2ee_py <- function(
 #' @param estimate_only Logical. Only print the cost estimate. Default FALSE
 #' @param keep_intermediate Logical. Keep the annual, merged and gap-filled assets in
 #' [BASE_FOLDER]/temp instead of deleting each once used (uses GEE storage). Default FALSE
+#' @param working_dir String. Local folder for the EECU log
+#' (eecu_export_[SPECIES]_modis_[SCALE]m_[TARGET_YEAR].csv, each task's measured cost).
+#' NULL writes it to R's working directory. Skip spaces.
 #' @param min_year,max_year,crs No longer used (CRS is fixed to EPSG:4326; years
 #' are checked against the data coverage). Accepted and ignored.
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
@@ -3517,6 +3520,7 @@ sdm_modis_export_py <- function(py = Sys.getenv("COLA_PYTHON_PATH"),
                          range_asset,
                          estimate_only = FALSE,
                          keep_intermediate = FALSE,
+                         working_dir = NULL,
                          min_year = NULL, max_year = NULL, crs = NULL,
                          show_cml = TRUE, show_result = TRUE,
                          dry_run = FALSE){
@@ -3547,7 +3551,8 @@ sdm_modis_export_py <- function(py = Sys.getenv("COLA_PYTHON_PATH"),
              '--gee_assets', gee_assets,
              '--range_asset', range_asset,
              if (isTRUE(estimate_only)) '--estimate_only',
-             if (isTRUE(keep_intermediate)) '--keep_intermediate')
+             if (isTRUE(keep_intermediate)) '--keep_intermediate',
+             if (!is.null(working_dir)) c('--working_dir', working_dir))
 
   ### Create CMD
   (cmd_ <- paste0(quotepath(py), ' ', quotepath(pyscript), ' ',
@@ -3925,6 +3930,9 @@ sdm_model_fitting_py <- function(
 #' @param use_exported_metrics Logical. Read exported MODIS metric tiles instead
 #' of computing them in memory. Default FALSE
 #' @param estimate_only Logical. Only print the cost estimate. Default FALSE
+#' @param working_dir String. Local folder for the EECU log
+#' (eecu_prediction_[MODEL_ID]_[TARGET_YEAR].csv, each task's measured cost).
+#' NULL writes it to R's working directory. Skip spaces.
 #' @param crs,scale,min_year,max_year No longer used (source and scale come from
 #' the model; CRS is fixed). Accepted and ignored.
 #' @param gee_plot_code Logical. Print the code to visualize the final raster in Google Earth Engine? Default TRUE
@@ -3950,6 +3958,7 @@ sdm_prediction_py <- function(
     max_concurrent = 3,
     tile_degrees = NULL,
     estimate_only = FALSE,
+    working_dir = NULL,
     crs = NULL, scale = NULL,
     min_year = NULL, max_year = NULL,
     show_cml = TRUE, show_result = TRUE,
@@ -3980,7 +3989,8 @@ sdm_prediction_py <- function(
     '--gee_assets', gee_assets,
     '--range_asset', range_asset,
     if (isTRUE(use_exported_metrics)) '--use_exported_metrics',
-    if (isTRUE(estimate_only)) '--estimate_only')
+    if (isTRUE(estimate_only)) '--estimate_only',
+    if (!is.null(working_dir)) c('--working_dir', working_dir))
 
   (cmd_ <- paste0(
     adaptFilePath(py), ' ', paste(aargs, collapse = ' '), collapse = ''))

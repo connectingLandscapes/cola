@@ -266,9 +266,10 @@ record exactly (63.68 EECU-s, same start and end times).
 
 **New argument:** `--working_dir` on `sdm_modis_export.py` and
 `sdm_wall_to_wall.py` (extraction already had it). It's optional and
-defaults to the current folder. For the GUI: the export and prediction
-wrappers could pass the user's working folder, so the logs land next to the
-other outputs. The app could also show the log total as the run's actual
+defaults to the current folder. `sdm_modis_export_py()` and
+`sdm_prediction_py()` gained `working_dir = NULL` (1 Dec) to pass it; NULL
+keeps the current folder. For the GUI: pass the user's working folder, so
+the logs land next to the other outputs. The app could also show the log total as the run's actual
 cost, next to the estimate printed before launch.
 
 ### Your `ensure_folder(GEE_ASSETS)` edit, moved
