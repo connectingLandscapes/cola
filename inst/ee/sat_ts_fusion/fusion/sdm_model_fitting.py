@@ -83,13 +83,23 @@ def parse_args():
                         '(0 = skip). 5 is the common default (Roberts et al. '
                         '2017); not tuned here.')
     p.add_argument('--cv_block_km', type=float, default=100,
-                   help='Block size (km) for blocked CV. PROVISIONAL '
-                        '(2026-11-29): 10x the largest predictor kernel '
-                        'radius (10 km), so held-out points share no kernel '
-                        'neighbourhood with most training points. Not yet '
-                        'checked against the predictors\' spatial '
-                        'autocorrelation range, which the literature '
-                        'recommends basing it on.')
+                   help='Block size (km) for the near-data blocked CV. '
+                        '100 km is 10x the largest predictor kernel radius '
+                        '(10 km). Fitting checks it against the range of '
+                        'residual spatial autocorrelation (Moran\'s I '
+                        'correlogram of the CV residuals) and warns if the '
+                        'residuals stay correlated beyond it (puma m2: '
+                        '100 km, no warning). See --range_asset for the '
+                        'map-representative CV.')
+    p.add_argument('--range_asset', type=str, default=None,
+                   help='Polygon asset of the area the model will map (the '
+                        'same one wall-to-wall predicts over). Used for a '
+                        'second, map-representative blocked CV whose block '
+                        'size is chosen so CV test points are as far from '
+                        'training points as map locations are (CAST-style '
+                        'distance matching). Default: '
+                        '{gee_assets}/{species}_iucn_range; skipped with a '
+                        'note if it does not exist.')
     p.add_argument('--nested_cv',   action='store_true',
                    help='Also run nested blocked CV: re-run variable '
                         'selection inside each fold, so held-out blocks play '
@@ -127,6 +137,7 @@ IMP_THRESH   = args.imp_thresh
 SOURCE       = args.predictor_source
 SCALE        = P.resolve_scale(SOURCE, args.scale)
 COST_TIEBREAK = not args.no_cost_tiebreak
+RANGE_ASSET   = args.range_asset or f'{GEE_ASSETS}/{SPECIES}_iucn_range'
 
 # Training data asset folder — matches EXPORT_FOLDER from extraction script
 TRAINING_ASSET_FOLDER = (f'{GEE_ASSETS}/{SPECIES}_SDM_{P.source_tag(SOURCE, SCALE)}'
@@ -176,6 +187,7 @@ SIZE_TREES           = [50, 100, 150, 200, 300]
 SIZE_NODE_SIZES      = [5, 10, 20, 50]
 MAX_MODEL_MB         = 100
 USE_SAMPLE_WEIGHTS   = False
+MAP_CV_POINTS        = 5000  # random points in the range for distance matching
 HELDOUT_REPEATS      = 10    # permutations per predictor/group (held-out importance)
 ALE_BINS             = 20    # quantile bins per ALE curve
 
@@ -543,6 +555,52 @@ def run_blocked_cv(df, X_sel, y, blocks, folds, n_trees, node_size,
     })
     add_pred_columns(rows, pred, 'cv')
     return metrics, fold_scores, rows, models
+
+
+def sample_range_points(asset_id, n=MAP_CV_POINTS, seed=42):
+    """(lon, lat) of n random points in the range polygon, or None (with
+    the reason printed) if the asset can't be read. One small GEE request."""
+    try:
+        ee.data.getAsset(asset_id)
+    except Exception:
+        print(f'Skipped: range asset {asset_id} not found (set --range_asset '
+              f'to the polygon wall-to-wall will predict over).')
+        return None
+    try:
+        geom = ee.FeatureCollection(asset_id).geometry(maxError=1000)
+        pts = ee.FeatureCollection.randomPoints(geom, n, seed, maxError=1000)
+        xy = np.array([g['coordinates'] for g in
+                       pts.aggregate_array('.geo').getInfo()], dtype=float)
+    except Exception as e:
+        print(f'Skipped: could not sample {asset_id}: {e}')
+        return None
+    return xy[:, 0], xy[:, 1]
+
+
+def run_map_cv(df, X_sel, y, n_trees, node_size, sample_weights):
+    """Map-representative blocked CV: block size matched to the distances
+    from map locations (the range) to the training points. Returns None if
+    skipped, else a dict with block_km, the size table, range distance
+    summary, metrics, per-fold scores and the per-row folds/predictions."""
+    pts = sample_range_points(RANGE_ASSET)
+    if pts is None:
+        return None
+    lon, lat = df['longitude'].values, df['latitude'].values
+    try:
+        best, table = SCV.match_block_size(
+            lon, lat, y, pts[0], pts[1], args.cv_folds,
+            stratify=cfg['is_classifier'])
+    except ValueError as e:
+        print(f'Skipped: {e}')
+        return None
+    d_pred = SCV.nn_distance_km(pts[0], pts[1], lon, lat)
+    blocks = SCV.block_ids(lon, lat, best)
+    folds = SCV.assign_folds(blocks, y, args.cv_folds,
+                             stratify=cfg['is_classifier'])
+    metrics, fold_scores, rows, _ = run_blocked_cv(
+        df, X_sel, y, blocks, folds, n_trees, node_size, sample_weights)
+    return {'block_km': best, 'table': table, 'd_pred': d_pred,
+            'metrics': metrics, 'fold_scores': fold_scores, 'rows': rows}
 
 
 # ── interpretation (held-out importance, ALE) ────────────────────────────────
@@ -1101,6 +1159,67 @@ if __name__ == '__main__':
               'blocks, so this is still optimistic (--nested_cv removes that).')
         print_metrics(cv_metrics)
 
+        # Block-size check: how far do the held-out residuals stay
+        # spatially correlated? Blocks should be larger (Roberts et al.
+        # 2017). Binary/regression: observed - predicted; multiclass: 1 -
+        # predicted probability of the observed class.
+        if MODE == 'multiclass':
+            p_obs = np.array([cv_rows[f'cv_prob_{le.classes_[k]}'].iat[r]
+                              for r, k in enumerate(y)])
+            resid = 1.0 - p_obs
+        else:
+            resid = y - cv_rows['cv_pred'].values
+        corr = SCV.residual_correlogram(cv_rows['longitude'], cv_rows['latitude'],
+                                        resid)
+        resid_range = SCV.residual_autocorrelation_range(corr)
+        print("\nResidual autocorrelation by distance (Moran's I; * = "
+              'correlated: above chance and >= '
+              f'{SCV.MIN_I_FRACTION:.0%} of the shortest class):')
+        print('  ' + '  '.join(f'{r["lo_km"]:g}-{r["hi_km"]:g} km: {r["I"]:+.3f}'
+                               f'{"*" if s else ""}'
+                               for r, s in zip(corr, SCV.correlated_classes(corr))
+                               if r['pairs']))
+        never_ends = resid_range == corr[-1]['hi_km']
+        print(f'Held-out residuals stay correlated to about '
+              f'{"at least " if never_ends else ""}{resid_range:g} km '
+              f'(blocks: {args.cv_block_km:g} km).')
+        if resid_range > args.cv_block_km:
+            print(f'WARNING: that is larger than the blocks, so held-out points '
+                  f'still have correlated training points nearby and the '
+                  f'blocked-CV score is somewhat optimistic. Consider '
+                  f'--cv_block_km {resid_range:g}.')
+
+    # ── STEP 5b2: MAP-REPRESENTATIVE BLOCKED CV ───────────────────────────────
+    # The CV above scores the model near the training data. Map locations
+    # are often much farther from any training point (puma: median 245 km
+    # vs 44 km in 100 km blocks), so this second CV picks the block size
+    # that makes held-out points as far from training points as the map
+    # is, and reports what accuracy to expect across the mapped area.
+    map_cv = None
+    if cv_split is not None:
+        print(f'\nSTEP 5b2: Map-representative blocked CV ({RANGE_ASSET})')
+        print('-' * 40)
+        map_cv = run_map_cv(df, X_sel, y, int(optimal.n_trees),
+                            int(optimal.node_size), sample_weights)
+    if map_cv is not None:
+        d = map_cv['d_pred']
+        print(f'Map locations ({len(d)} random points in the range) to the '
+              f'nearest training point: median {np.median(d):.0f} km; '
+              f'{np.mean(d > 100):.0%} over 100 km, {np.mean(d > 500):.0%} '
+              f'over 500 km.')
+        print('Block size vs match to the map (W, km; lower = closer):')
+        print('  ' + '  '.join(f'{r["block_km"]:g} km: {r["W"]:.0f}'
+                               for r in map_cv['table']))
+        print(f'Best match: {map_cv["block_km"]:g} km blocks. '
+              f'Map-representative {cfg["metric_name"]}: '
+              f'{primary_metric(map_cv["metrics"]):.4f} (near-data blocked '
+              f'CV {primary_metric(cv_metrics):.4f}, OOB {final_metric:.4f})')
+        print_metrics(map_cv['metrics'])
+        cv_rows['map_block'] = map_cv['rows']['block'].values
+        cv_rows['map_fold'] = map_cv['rows']['fold'].values
+        for c in [c for c in map_cv['rows'].columns if c.startswith('cv_')]:
+            cv_rows['map_' + c] = map_cv['rows'][c].values
+
     # ── STEP 5c: NESTED BLOCKED CV (optional) ─────────────────────────────────
     if args.nested_cv:
         print(f'\nSTEP 5c: Nested blocked CV (selection re-run in each fold)')
@@ -1288,7 +1407,25 @@ if __name__ == '__main__':
                                      if cv is not None else np.nan),
         'metric_blockcv_fold_sd'  : (np.nanstd(cv_fold_scores, ddof=1)
                                      if cv is not None else np.nan),
+        'cv_resid_autocorr_km'    : resid_range if cv is not None else np.nan,
+        'map_cv_range_asset'      : RANGE_ASSET if map_cv is not None else np.nan,
+        'map_cv_block_km'         : (map_cv['block_km'] if map_cv is not None
+                                     else np.nan),
+        'map_cv_W_km'             : (min(r['W'] for r in map_cv['table'])
+                                     if map_cv is not None else np.nan),
+        'map_dist_median_km'      : (float(np.median(map_cv['d_pred']))
+                                     if map_cv is not None else np.nan),
+        'map_share_over_100km'    : (float(np.mean(map_cv['d_pred'] > 100))
+                                     if map_cv is not None else np.nan),
+        'metric_mapcv'            : (primary_metric(map_cv['metrics'])
+                                     if map_cv is not None else np.nan),
+        'metric_mapcv_fold_mean'  : (np.nanmean(map_cv['fold_scores'])
+                                     if map_cv is not None else np.nan),
+        'metric_mapcv_fold_sd'    : (np.nanstd(map_cv['fold_scores'], ddof=1)
+                                     if map_cv is not None else np.nan),
     }
+    if map_cv is not None and MODE != 'multiclass':
+        cv_summary.update({f'mapcv_{k}': v for k, v in map_cv['metrics'].items()})
     if cv is not None and MODE != 'multiclass':
         cv_summary.update({f'blockcv_{k}': v for k, v in cv_metrics.items()})
         cv_summary.update({f'oob_{k}': v for k, v in final_metrics.items()})
@@ -1457,6 +1594,10 @@ if __name__ == '__main__':
         print(f'Blocked-CV {cfg["metric_name"]}: '
               f'{primary_metric(cv_metrics):.4f} '
               f'({args.cv_block_km:g} km blocks, {args.cv_folds} folds)')
+    if map_cv is not None:
+        print(f'Map-representative CV {cfg["metric_name"]}: '
+              f'{primary_metric(map_cv["metrics"]):.4f} '
+              f'({map_cv["block_km"]:g} km blocks, matched to {RANGE_ASSET})')
     if nested is not None:
         print(f'Nested blocked-CV {cfg["metric_name"]}: '
               f'{primary_metric(nested_metrics):.4f}')

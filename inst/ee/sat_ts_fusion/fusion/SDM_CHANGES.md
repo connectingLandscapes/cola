@@ -5,12 +5,86 @@ behaviour of the `sdm_*` scripts, and what the app needs to handle.
 
 - **Compared against:** scaleosdm_gee commit `51d2251`, the version these
   scripts were copied from before the first sync (PR #1).
-- **Current as of:** scaleosdm_gee `f8ebc32` (30 Nov 2026). The newest
+- **Current as of:** scaleosdm_gee `e17ea43` (1 Dec 2026). The newest
   changes are in the first section below.
 
 The full history and the measurements behind each change are in `CLAUDE.md`
 of the scaleosdm_gee repository (github.com/forest-rev/scaleosdm_gee,
 private).
+
+## Update, 1 Dec 2026: block-size check and accuracy across the mapped area
+
+Two additions to the blocked CV in `sdm_model_fitting.py` (only it and
+`spatial_cv.py` changed). Both are reporting only; the exported model is
+unchanged.
+
+### 1. The 100 km block size is now checked
+
+After blocked CV, fitting measures how far apart two held-out points must
+be before their errors stop being alike (a Moran's I correlogram of the
+CV residuals). If that distance is larger than `--cv_block_km`, held-out
+points still share information with training points, and fitting prints
+a warning. On the puma MODIS data the distance is 100 km, so 100 km
+blocks are large enough and the default stays. The distance is
+`cv_resid_autocorr_km` in the summary.
+
+### 2. Map-representative CV (STEP 5b2)
+
+The blocked CV above scores the model on points near other training
+points. Most of a map is farther away: across the puma range, the median
+location is 245 km from the nearest training point, and 81% are more
+than 100 km away. Fitting now runs a second blocked CV whose blocks are
+sized so held-out points are as far from the training points as the map
+is. It samples 5,000 random points in the area the model will map, tries
+block sizes from 50 to 1,200 km and keeps the best match (the approach of
+the CAST R package, `knndm`).
+
+The area comes from the new `--range_asset`. It defaults to
+`{gee_assets}/{species}_iucn_range`, the same default as prediction, and
+can be any polygon asset. If it doesn't exist, the step is skipped with a
+note. It costs one small Earth Engine read and a few seconds.
+
+Puma MODIS (2,876 points): 500 km blocks matched best.
+
+| | ORSS | AUC |
+|---|---|---|
+| OOB | 0.75 | |
+| Blocked CV, 100 km (near the data) | 0.56 | 0.70 |
+| Map-representative CV, 500 km | 0.32 | 0.60 |
+
+The gap between the last two rows shows how much the map's accuracy is
+limited by where training data exist. It should narrow as more North
+American training data are added.
+
+### New outputs
+
+| File | Change |
+|---|---|
+| `{model_id}_cv_predictions.csv` | New columns `map_block`, `map_fold`, `map_cv_pred`: the map-representative split and its held-out predictions. |
+| `{model_id}_rf_summary.csv` | New rows `cv_resid_autocorr_km`, `map_cv_range_asset`, `map_cv_block_km`, `map_cv_W_km`, `map_dist_median_km`, `map_share_over_100km`, `metric_mapcv`, `metric_mapcv_fold_mean`, `metric_mapcv_fold_sd`, `mapcv_*` metrics. |
+
+### New argument
+
+| Script argument | Wrapper argument | Default |
+|---|---|---|
+| `--range_asset` | `range_asset` | `NULL`: `{gee_assets}/{species}_iucn_range` |
+
+### Comparing other methods on the map-representative split
+
+Both splits depend only on point coordinates, presence/absence and a
+fixed seed, never on the model, so any method can be scored on them.
+Use `map_fold` in place of `fold` and compare against `map_cv_pred`; the
+notes under "Comparing other methods on the same folds" below apply
+unchanged. The map split also depends on the range polygon, so use the
+same `--range_asset`.
+
+### For the GUI
+
+- **Pass the range asset the user predicts over** to
+  `sdm_model_fitting_py(range_asset = ...)` as well, so both use the same
+  area.
+- **Show both CV scores**: `metric_blockcv` as accuracy near the training
+  data and `metric_mapcv` as accuracy across the map.
 
 ## Update, 30 Nov 2026: fitting reports realistic accuracy, prefers cheaper predictors and explains effects
 
@@ -86,7 +160,7 @@ model ID unless `--overwrite`.
 | Script argument | Wrapper argument | Default |
 |---|---|---|
 | `--cv_folds` | `cv_folds` | 5 (0 skips blocked CV and held-out importance) |
-| `--cv_block_km` | `cv_block_km` | 100 (provisional) |
+| `--cv_block_km` | `cv_block_km` | 100 (checked from 1 Dec, see above) |
 | `--nested_cv` | `nested_cv` | off / `FALSE` |
 | `--no_cost_tiebreak` | `cost_tiebreak` | tie-break on / `TRUE` |
 
