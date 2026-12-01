@@ -1314,9 +1314,34 @@ if __name__ == '__main__':
         final_imp = final_imp.sort_values('heldout_importance', ascending=False)
         final_imp.insert(0, 'heldout_rank', range(1, len(final_imp) + 1))
     final_imp = final_imp.join(per_feat, on='feature')
+    # Selection stability (nested CV only): share of folds whose own
+    # selection chose this feature, and this variable at any scale.
+    # Low shares mean another sample would likely pick other predictors,
+    # so read importance and effects by group rather than per predictor.
+    if nested is not None:
+        fold_sel = list(nested_sel.values())
+        final_imp['nested_select_freq'] = final_imp.feature.map(
+            SEL.selection_frequency(selected_features, fold_sel))
+        final_imp['nested_variable_freq'] = final_imp.feature.map(
+            SEL.selection_frequency(selected_features, fold_sel,
+                                    key=get_base_name))
+        n_folds = len(fold_sel)
+        counts = pd.Series([f for s in fold_sel for f in s]).value_counts()
+        missing = [f for f, c in counts.items()
+                   if c / n_folds >= INT.MIN_AGREEMENT
+                   and f not in set(selected_features)]
+        print(f'Nested CV: final predictors chosen by a median '
+              f'{final_imp.nested_select_freq.median():.0%} of fold '
+              f'selections ({final_imp.nested_variable_freq.median():.0%} '
+              f'counting any scale of the same variable).')
+        if missing:
+            print(f'Chosen by >= {INT.MIN_AGREEMENT:.0%} of folds but not by '
+                  f'the final model: ' + ', '.join(missing))
 
     pct_col = 'heldout_pct' if imp_groups is not None else 'importance_pct'
-    print(f'\n  {"Predictor":46} {"Share":>6}  Effect'
+    sel_col = 'nested_select_freq' in final_imp
+    print(f'\n  {"Predictor":46} {"Share":>6}  '
+          + ('Folds  ' if sel_col else '') + 'Effect'
           + (f' (fold models agreeing; {INT.MIN_AGREEMENT:.0%} needed)'
              if cv is not None else ''))
     for _, r in final_imp.iterrows():
@@ -1324,7 +1349,8 @@ if __name__ == '__main__':
                  else f' ({r.shape_agreement:.0%})')
         eff = (r['shape'] if r['shape'] != 'uncertain'
                else f'uncertain, final model {r.shape_final}')
-        print(f'  {r.label[:46]:46} {r[pct_col]:6.1%}  {eff}{agree}')
+        folds_txt = (f'{r.nested_select_freq:5.0%}  ' if sel_col else '')
+        print(f'  {r.label[:46]:46} {r[pct_col]:6.1%}  {folds_txt}{eff}{agree}')
     if imp_groups is not None:
         for gtype in ['theme', 'scale']:
             g = imp_groups[imp_groups.group_type == gtype]

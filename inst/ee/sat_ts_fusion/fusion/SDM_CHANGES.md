@@ -5,7 +5,7 @@ behaviour of the `sdm_*` scripts, and what the app needs to handle.
 
 - **Compared against:** scaleosdm_gee commit `51d2251`, the version these
   scripts were copied from before the first sync (PR #1).
-- **Current as of:** scaleosdm_gee `e17ea43` (1 Dec 2026). The newest
+- **Current as of:** scaleosdm_gee `b52aee2` (1 Dec 2026). The newest
   changes are in the first section below.
 
 The full history and the measurements behind each change are in `CLAUDE.md`
@@ -14,9 +14,23 @@ private).
 
 ## Update, 1 Dec 2026: block-size check and accuracy across the mapped area
 
-Two additions to the blocked CV in `sdm_model_fitting.py` (only it and
-`spatial_cv.py` changed). Both are reporting only; the exported model is
-unchanged.
+Three additions to the cross-validation report in `sdm_model_fitting.py`
+(it, `spatial_cv.py` and `selection.py` changed). All are reporting only:
+the exported model is the same with or without them, and is always
+fitted to all the points.
+
+How the three CV scores relate:
+
+| | Predictors chosen on all points | Selection re-run per fold |
+|---|---|---|
+| Near the data (100 km blocks) | Blocked CV, `metric_blockcv` | Nested CV, `metric_nestedcv` |
+| At map distances (matched blocks) | Map CV, `metric_mapcv` | not implemented |
+
+Every CV scores the fitting procedure on part of the data, not the
+exported model itself; the exported model is one more run of the same
+procedure on all the points. Nested minus blocked shows how much
+predictor selection inflates the scores; roughly the same correction
+applies to map CV.
 
 ### 1. The 100 km block size is now checked
 
@@ -56,11 +70,31 @@ The gap between the last two rows shows how much the map's accuracy is
 limited by where training data exist. It should narrow as more North
 American training data are added.
 
+### 3. How stable the selected predictors are (with `--nested_cv`)
+
+Nested CV re-runs predictor selection in each fold, and the folds often
+choose different predictors from the final model (they are heavily
+correlated, so several sets predict about equally well).
+`{model_id}_rf_importance.csv` now shows, for each final predictor:
+
+- `nested_select_freq`: share of the 5 folds that chose it exactly.
+- `nested_variable_freq`: share that chose the same variable at any
+  scale. Scales often stand in for each other: on the puma embeddings
+  test set, the top predictor (population, 10 km) was chosen at 10 km by
+  1 fold of 5 but at some scale by all 5.
+
+Low values mean another sample would likely pick other predictors, so
+read importance and effect shapes by group (`_importance_groups.csv`)
+rather than per predictor. The printout also lists predictors most folds
+chose that the final model did not. Without `--nested_cv` the columns
+are absent.
+
 ### New outputs
 
 | File | Change |
 |---|---|
 | `{model_id}_cv_predictions.csv` | New columns `map_block`, `map_fold`, `map_cv_pred`: the map-representative split and its held-out predictions. |
+| `{model_id}_rf_importance.csv` | With `--nested_cv`: new columns `nested_select_freq`, `nested_variable_freq`. |
 | `{model_id}_rf_summary.csv` | New rows `cv_resid_autocorr_km`, `map_cv_range_asset`, `map_cv_block_km`, `map_cv_W_km`, `map_dist_median_km`, `map_share_over_100km`, `metric_mapcv`, `metric_mapcv_fold_mean`, `metric_mapcv_fold_sd`, `mapcv_*` metrics. |
 
 ### New argument

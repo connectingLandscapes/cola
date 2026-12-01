@@ -86,3 +86,19 @@ def redundancy_filter(ranked, X, n_vars, threshold, cost_key=None):
         selected.append(keep)
         taken.add(keep)
     return selected, excluded, swaps
+
+
+def selection_frequency(features, fold_selections, key=None):
+    """Share of fold selections (nested CV) that contain each feature.
+
+    With `key` (e.g. predictors.base_name), a fold counts if it chose any
+    feature with the same key, e.g. the same variable at another kernel
+    scale. Correlated scales often stand in for each other, so the
+    variable-level share shows whether a predictor's information was kept
+    even when its exact scale changed. Returns {feature: share in [0, 1]}.
+    """
+    k = key or (lambda f: f)
+    keys = [{k(f) for f in sel} for sel in fold_selections]
+    if not keys:
+        return {f: np.nan for f in features}
+    return {f: sum(k(f) in s for s in keys) / len(keys) for f in features}
