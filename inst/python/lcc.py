@@ -6,6 +6,9 @@ Runs all source points at the same time with no initial distance
 threshold. This can produce large arrays so isn't as memory
 safe but is much faster than iterating through each source
 point.
+The optional 9th argument picks the cost distance backend:
+'grid' (default) runs bounded Dijkstra directly on the raster
+(grid_dijkstra.py); 'networkit' uses the original Networkit graph.
 @author: pj276
 """
 
@@ -14,6 +17,7 @@ point.
 import sys
 import osgeo
 import cola_functions as cf
+import grid_dijkstra as gd
 import networkit as nk
 import rasterio as rio
 #from rasterio.crs import CRS
@@ -64,6 +68,13 @@ def main() -> None:
     # User provided CRS if using ascii or other file without projection info
     # Provide as epsg or esri string e.g. "ESRI:102028"
     upCRS = sys.argv[8] # Default None
+
+    # Cost distance backend (optional). 'grid' (default) runs bounded
+    # Dijkstra directly on the raster; 'networkit' builds a graph and
+    # runs Networkit SPSP. Both give the same corridors.
+    backend = sys.argv[9] if len(sys.argv) > 9 else 'grid'
+    if backend not in ('grid', 'networkit'):
+        raise Exception('Backend should be grid or networkit.')
     
     # Convert distance threshold to float or integer
     try:
@@ -134,20 +145,27 @@ def main() -> None:
     cSize = profile['transform'][0]
     
     #%%
-    # Create edges, nodeids, and mapping between old and new nodeids
-    # from resistance grid
-    edges, nodeids, idmap = cf.generate_edges(r, cSize)
-    print('Generated edges')
+    if backend == 'grid':
+        # Number valid cells for the grid search (no graph needed).
+        # nodeMap.ravel() maps flat cell ids to node ids like idmap does.
+        nodeMap, nodeids = gd.grid_nodes(r)
+        idmap = nodeMap.ravel()
+        print('Number of nodes: ' + str(len(nodeids)))
+    else:
+        # Create edges, nodeids, and mapping between old and new nodeids
+        # from resistance grid
+        edges, nodeids, idmap = cf.generate_edges(r, cSize)
+        print('Generated edges')
 
-    # Create graph (nodes only)
-    nkG = nk.Graph(len(idmap), weighted=True)
-    # Add edges to graph
-    for i in edges:
-        nkG.addEdge(i[0], i[1], w=i[2], addMissing=False, checkMultiEdge=False)
-    print('Created graph')
-    print('Number of nodes: ' + str(nkG.numberOfNodes()))
-    print('Number of edges: ' + str(nkG.numberOfEdges()))
-    del edges
+        # Create graph (nodes only)
+        nkG = nk.Graph(len(idmap), weighted=True)
+        # Add edges to graph
+        for i in edges:
+            nkG.addEdge(i[0], i[1], w=i[2], addMissing=False, checkMultiEdge=False)
+        print('Created graph')
+        print('Number of nodes: ' + str(nkG.numberOfNodes()))
+        print('Number of edges: ' + str(nkG.numberOfEdges()))
+        del edges
 
     #%%
     # Get sources as networkit node ids
@@ -193,11 +211,25 @@ def main() -> None:
             print("Number of valid sources = " + str(len(sources)), flush=True)
 
     #%%
-    # Calculate shortest path distance from each source to
-    # every other source
-    spspDist = nk.distance.SPSP(nkG, sources, sources)
-    spspDist.run()
-    ccList = spspDist.getDistances()
+    if backend == 'grid':
+        # One bounded search per source gives every distance needed.
+        # Pairs are at most dThreshold apart, and a corridor cell lies
+        # within lcp + corrTolerance + 0.001 of both ends, so cells
+        # beyond that distance (inf here) could not change any corridor.
+        if dThreshold > 0:
+            maxDist = (dThreshold + corrTolerance + 0.001) * (1 + 1e-9)
+        else:
+            maxDist = np.inf
+        ccArr = gd.cost_distance_grid(r, nodeMap, sources, cSize,
+                                      maxDist=maxDist, nThreads=nThreads)
+        # Distance from each source to every other source
+        ccList = ccArr[:, sources].tolist()
+    else:
+        # Calculate shortest path distance from each source to
+        # every other source
+        spspDist = nk.distance.SPSP(nkG, sources, sources)
+        spspDist.run()
+        ccList = spspDist.getDistances()
     
     #%%
     # If threshold > 0, apply threshold
@@ -220,12 +252,14 @@ def main() -> None:
     #%%
     # Calculate shortest path distance from each source to every
     # cell in the landscape (slightly different than above spsp calcs)
-    spspDist = nk.distance.SPSP(nkG, sources)
-    spspDist.run()
-    ccArr = spspDist.getDistances(asarray=True)
-    # Networkit gives inaccessible nodes the max float 64 value.
-    # Set these to nan.
-    ccArr[ccArr == np.finfo(np.float64).max] = np.nan
+    # (the grid backend already has these, as ccArr)
+    if backend == 'networkit':
+        spspDist = nk.distance.SPSP(nkG, sources)
+        spspDist.run()
+        ccArr = spspDist.getDistances(asarray=True)
+        # Networkit gives inaccessible nodes the max float 64 value.
+        # Set these to nan.
+        ccArr[ccArr == np.finfo(np.float64).max] = np.nan
     
     #%%
     # Iterate through target nodes and calculate paths to nodes within the threshold distance

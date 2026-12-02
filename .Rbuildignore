@@ -4,3 +4,4 @@ notebook*
 .ini$
 desktop.ini
 ^LICENSE\.md$
+__pycache__

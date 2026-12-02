@@ -960,6 +960,7 @@ points_py <- function(
 #' @param maxdist Numeric. Max. dispersal distance in cost units. This is the maximum distance to consider when calculating kernels and should correspond to the maximum dispersal distance of the focal species. Values greater than this will be converted to 0 before summing kernels. For example, if the maximum dispersal distance of the focal species is 10 km, set this value to 10000.
 #' @param ncores Numeric. Number of cores. Number of CPU cores to run the analysis
 #' @param crs String. Projection string. String. Projection information in the case the input raster 'intif' has no spatial projection. Provide it as EPSG or ESRI string e.g. "ESRI:102028". Default value is ‘None’.
+#' @param backend String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.
 #' @param intif String.
 #' @param py Python executable location
 #' @param pyscript Python script location
@@ -986,6 +987,7 @@ cdmat_py <- function(
     maxdist,
     ncores = Sys.getenv("COLA_NCORES"),
     crs = 'None',
+    backend = 'grid',
     dry_run = FALSE,
     show_cml = TRUE, show_result = TRUE){
   # maxdist = 100000
@@ -1014,7 +1016,8 @@ cdmat_py <- function(
     quotepath(outcsv),
     format(maxdist, scientific=F),
     ncores,
-    crs
+    crs,
+    backend
     )
 
   # (cmd_cdmat <- paste0(
@@ -1066,6 +1069,7 @@ cdmat_py <- function(
 #' @param ncores Numeric. Number of cores. Number of CPU cores to run the analysis
 #' @param crs String. Projection string. String. Projection information in the case the input raster 'intif' has no spatial projection. Provide it as EPSG or ESRI string e.g. "ESRI:102028". Default value is ‘None’.
 #' @param py Python executable location. Default is obtained from `Sys.getenv("COLA_PYTHON_PATH")`
+#' @param backend String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.
 #' @param pyscript Python script location. Default is obtained from `system.file(package = 'cola', 'python/lcc.py')`
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
 #' @param show_result Logical. Print the command line result? Default TRUE
@@ -1089,6 +1093,7 @@ lcc_py <- function(
     inshp, intif, outtif,
     maxdist, smooth, tolerance,
     ncores = as.numeric(Sys.getenv('COLA_NCORES')), crs = 'None',
+    backend = 'grid',
     dry_run = FALSE,
     show_cml = TRUE, show_result = TRUE){
   # param3 = 25000
@@ -1129,7 +1134,6 @@ lcc_py <- function(
   ### Create CMD
   aargs <- c( # script, then all
     adaptFilePath(pyscript),
-    quotepath(pyscript),
     quotepath(inshp),
     quotepath(intif),
     quotepath(outtif),
@@ -1137,7 +1141,8 @@ lcc_py <- function(
     format(smooth, scientific=F),
     format(tolerance, scientific=F),
     format(ncores, scientific=F),
-    crs)
+    crs,
+    backend)
 
   (cmd_ <- paste0(
     adaptFilePath(py), ' ', paste(aargs, collapse = ' '), collapse = ''))
@@ -2039,6 +2044,7 @@ lccZarrB_py <- function(inshp, intif, outtif,
 #' @param ncores Numeric. Number of cores. Number of CPU cores to run the analysis
 #' @param crs String. Projection string. String. Projection information in the case the input raster 'intif' has no spatial projection. Provide it as EPSG or ESRI string e.g. "ESRI:102028". Default value is ‘None’.
 #' @param py Python executable location. Default is obtained from `Sys.getenv("COLA_PYTHON_PATH")`
+#' @param backend String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.
 #' @param pyscript Python script location. Default is obtained from `system.file(package = 'cola', 'python/lcc_joblib.py')`
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
 #' @param show_result Logical. Print the command line result? Default TRUE
@@ -2061,6 +2067,7 @@ crk_py <- function(inshp, intif, outtif,
                    maxdist, shape, transform = 'no', volume,
                    ncores = as.numeric(Sys.getenv('COLA_NCORES')),
                    crs = 'None',
+                   backend = 'grid',
                    py = Sys.getenv("COLA_PYTHON_PATH"),
                    pyscript = system.file(package = 'cola', 'python/crk.py'),
                    dry_run = FALSE,
@@ -2100,7 +2107,8 @@ crk_py <- function(inshp, intif, outtif,
     transform,  #
     format(volume, scientific=F), # [6] kernel volume
     format(ncores, scientific=F), # [7] cores
-    crs
+    crs,
+    backend
     )
 
   # (cmd_crk <- paste0(
@@ -2132,7 +2140,7 @@ crk_py <- function(inshp, intif, outtif,
     logname <- paste0(tools::file_path_sans_ext(outtif), '.metadata')
     metaFile <- c(inshp = inshp, intif = intif, outtif = outtif, maxdist = maxdist,
                   shape = shape, transform = transform, volume = volume,
-                  ncores = ncores, crs = crs,
+                  ncores = ncores, crs = crs, backend = backend,
                   log = paste0(intCMD, collapse = ' - '),
                   done = ifelse(file.exists(outtif), 'yes', 'no'))
     utils::write.table(metaFile, logname )
