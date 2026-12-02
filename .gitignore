@@ -3,3 +3,5 @@
 .Ruserdata
 desktop.ini
 *.pyc
+*.nbi
+*.nbc
