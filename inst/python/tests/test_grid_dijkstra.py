@@ -238,17 +238,163 @@ def test_cdmat_script_backends_agree():
 
 
 def test_lcc_script_backends_agree():
-    """End to end: lcc.py writes the same corridors with either backend."""
+    """End to end: lcc.py writes the same corridors with either backend,
+    including with a memory budget small enough to force many blocks,
+    and with no distance threshold."""
     with tempfile.TemporaryDirectory() as tmp:
         xyf, rg = write_inputs(tmp, seed=9)
-        for gRad, tol in ((0, 0), (0, 5000), (2, 2000)):
+        for dThr, gRad, tol in ((40000, 0, 0), (40000, 0, 5000), (40000, 2, 2000),
+                                (0, 0, 2000)):
             out = {}
-            for backend in ('networkit', 'grid'):
-                ofile = os.path.join(tmp, 'lcc_' + backend + '.tif')
-                run_script('lcc.py', [xyf, rg, ofile, 40000, gRad, tol, 2, 'None', backend])
-                out[backend] = read_tif(ofile)
-            assert out['grid'].max() > 0
-            assert np.array_equal(out['grid'], out['networkit']), (gRad, tol)
+            for backend, memGB in (('networkit', 8), ('grid', 8), ('grid', 0.0005)):
+                ofile = os.path.join(tmp, 'lcc_' + backend + str(memGB) + '.tif')
+                run_script('lcc.py', [xyf, rg, ofile, dThr, gRad, tol, 2, 'None',
+                                      backend, memGB])
+                out[(backend, memGB)] = read_tif(ofile)
+            ref = out[('networkit', 8)]
+            assert ref.max() > 0
+            for key in (('grid', 8), ('grid', 0.0005)):
+                assert np.array_equal(out[key], ref), (dThr, gRad, tol, key)
+
+
+def full_search_lcc(r, rows, cols, cSize, dThr, tol):
+    """lcc.py's corridor loop on full-raster distances (PR 1's grid
+    backend), for comparing with the windowed lcc_grid()."""
+    nodeMap, nodeids = gd.grid_nodes(r)
+    sources = nodeMap[rows, cols]
+    ccArr = gd.cost_distance_grid(r, nodeMap, sources, cSize)
+    thList = []
+    for lst in ccArr[:, sources].tolist():
+        if dThr > 0:
+            thList.append([i for i, j in enumerate(lst) if (j <= dThr) and (j > 0)])
+        else:
+            thList.append([i for i, j in enumerate(lst) if (j > 0) and np.isfinite(j)])
+    reOrder = cf.sourceTargetPairs(list(range(len(thList))), thList)
+    ccArr[np.isinf(ccArr)] = np.nan
+    lccSum = np.zeros((ccArr.shape[1],))
+    for s, t in reOrder:
+        lcc = ccArr[s, :] + ccArr[t, :]
+        lcpVal = np.nanmin(lcc)
+        lcc = np.where(lcc <= lcpVal + tol + 0.001, 1, 0)
+        lccSum = lcc + lccSum
+    out = np.zeros(r.size, 'float32')
+    out[nodeids] = lccSum
+    return out.reshape(r.shape), reOrder
+
+
+def low_raster(seed, shape=(120, 150)):
+    """Low resistances (1-3) so that windows are smaller than the raster,
+    with nodata holes and walls that force long detours."""
+    rng = np.random.default_rng(seed)
+    r = rng.uniform(1, 3, size=shape).astype('float32')
+    r[rng.random(shape) < 0.08] = -9999
+    r[shape[0] // 2, 10:] = -9999
+    r[10:shape[0] // 2, shape[1] // 3] = -9999
+    return r
+
+
+def pick_cells(r, n, seed):
+    rng = np.random.default_rng(seed)
+    vr, vc = np.nonzero(r >= 1)
+    pick = np.unique(rng.choice(len(vr), n, replace=False))
+    rows, cols = vr[pick], vc[pick]
+    # include a corner cell where valid
+    if r[-1, -1] >= 1:
+        rows, cols = np.append(rows, r.shape[0] - 1), np.append(cols, r.shape[1] - 1)
+    return rows, cols
+
+
+def test_window_matrix_matches_grid():
+    for case in CASES:
+        r = make_raster(case['seed'], integer=case['integer'], holes=case.get('holes', True))
+        nodeMap, _ = gd.grid_nodes(r)
+        rows, cols = pick_cells(r, 12, case['seed'])
+        ref = gd.cost_distance_matrix_grid(r, nodeMap, nodeMap[rows, cols], case['cSize'])
+        for maxDist in (np.inf, float(np.median(ref[np.isfinite(ref)]))):
+            want = np.where(ref <= maxDist, ref, np.inf)
+            got = gd.cost_distance_matrix_window(r, rows, cols, case['cSize'],
+                                                 maxDist=maxDist, nThreads=4)
+            assert np.array_equal(got, want), (case, maxDist)
+
+
+def test_window_distances_match_grid():
+    r = low_raster(13)
+    cSize = 10.0
+    rows, cols = pick_cells(r, 6, 13)
+    nodeMap, nodeids = gd.grid_nodes(r)
+    maxDist = 400.0
+    full = gd.cost_distance_grid(r, nodeMap, nodeMap[rows, cols], cSize, maxDist=maxDist)
+    m = gd._margin(maxDist, cSize)
+    for s in range(len(rows)):
+        r0, r1 = max(0, rows[s] - m), min(r.shape[0], rows[s] + m + 1)
+        c0, c1 = max(0, cols[s] - m), min(r.shape[1], cols[s] + m + 1)
+        assert (r1 - r0) * (c1 - c0) < r.size  # a real window
+        win = gd.Window(r, r0, r1, c0, c1)
+        got = gd.window_distances(win, win.nodes([rows[s]], [cols[s]]), cSize, maxDist)[0]
+        want = np.full(r.shape, np.inf)
+        want.ravel()[nodeids] = full[s]
+        gotFull = np.full((r1 - r0, c1 - c0), np.inf)
+        gotFull[win.nodeRows, win.nodeCols] = got
+        assert np.array_equal(gotFull, want[r0:r1, c0:c1])
+        # nothing reachable within maxDist lies outside the window
+        outside = np.ones(r.shape, bool)
+        outside[r0:r1, c0:c1] = False
+        assert np.all(np.isinf(want[outside]))
+
+
+def test_lcc_pairs_match_source_target_pairs():
+    for case in CASES:
+        r = make_raster(case['seed'], integer=case['integer'], holes=case.get('holes', True))
+        rows, cols = pick_cells(r, 15, case['seed'])
+        M = gd.cost_distance_matrix_window(r, rows, cols, case['cSize'])
+        for dThr in (0, float(np.percentile(M[np.isfinite(M)], 30))):
+            _, reOrder = full_search_lcc(r, rows, cols, case['cSize'], dThr, 0)
+            assert np.array_equal(gd.lcc_pairs(M, dThr), reOrder)
+
+
+def test_lcc_grid_matches_full_search():
+    """Windowed corridors equal full-raster corridors exactly, for any
+    block size (cap 1 puts every pair across blocks, so every partner
+    search is pruned)."""
+    cases = [(low_raster(11), 10.0, 40), (low_raster(12), 1.0, 40),
+             (make_raster(3, shape=(60, 70), integer=True), 100.0, 25)]
+    for r, cSize, n in cases:
+        rows, cols = pick_cells(r, n, 7)
+        for dCells in (8, 25, 0):
+            dThr = dCells * cSize * 2.0
+            for tol in (0, 3 * cSize):
+                ref, reOrder = full_search_lcc(r, rows, cols, cSize, dThr, tol)
+                maxDist = dThr if dThr > 0 else np.inf
+                M = gd.cost_distance_matrix_window(r, rows, cols, cSize, maxDist=maxDist)
+                pairs = gd.lcc_pairs(M, dThr)
+                if len(pairs) == 0:
+                    continue
+                for cap in (None, 1, 3):
+                    got = gd.lcc_grid(r, rows, cols, pairs, cSize, dThr, tol,
+                                      nThreads=4, cap=cap, verbose=False)
+                    assert np.array_equal(got.astype('float32'), ref), (cSize, dThr, tol, cap)
+
+
+def test_lcc_grid_memory_budget():
+    r = low_raster(14)
+    cSize = 10.0
+    rows, cols = pick_cells(r, 40, 14)
+    dThr = 500.0
+    M = gd.cost_distance_matrix_window(r, rows, cols, cSize, maxDist=dThr)
+    pairs = gd.lcc_pairs(M, dThr)
+    margin = gd._margin((dThr + 0.001) * (1 + 1e-9), cSize)
+    one = gd.plan_lcc_blocks(r >= 1, rows, cols, pairs, margin, np.inf)
+    assert len(one['blocks']) == 1
+    small = gd.plan_lcc_blocks(r >= 1, rows, cols, pairs, margin, one['need'] / 5)
+    assert len(small['blocks']) > 1 and small['need'] <= one['need'] / 5
+    # A budget too small for even one source per block is an error
+    try:
+        gd.lcc_grid(r, rows, cols, pairs, cSize, dThr, 0, memGB=r.nbytes * 4 / 2**30,
+                    verbose=False)
+    except MemoryError:
+        pass
+    else:
+        raise AssertionError('expected MemoryError')
 
 
 if __name__ == '__main__':

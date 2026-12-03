@@ -13,6 +13,7 @@ Usage (defaults use the bundled sample data):
     python inst/python/tests/benchmark_grid_dijkstra.py
     python inst/python/tests/benchmark_grid_dijkstra.py --raster res.tif \
         --points pts.shp --maxdist 500000 --threads 4 --scripts crk lcc
+    python inst/python/tests/benchmark_grid_dijkstra.py --scripts lcc --mem-gb 0.5
 """
 import argparse
 import os
@@ -73,7 +74,7 @@ def script_args(name, a, ofile, backend):
         return ['create_cdmat.py', a.points, a.raster, ofile, a.maxdist,
                 a.threads, 'None', backend]
     return ['lcc.py', a.points, a.raster, ofile, a.maxdist, 0, a.tolerance,
-            a.threads, 'None', backend]
+            a.threads, 'None', backend, a.mem_gb]
 
 
 def read_output(path):
@@ -94,6 +95,8 @@ def main():
     p.add_argument('--threads', type=int, default=4)
     p.add_argument('--scripts', nargs='+', default=['crk', 'cdmat', 'lcc'],
                    choices=['crk', 'cdmat', 'lcc'])
+    p.add_argument('--mem-gb', type=float, default=8,
+                   help='memory budget for lcc with the grid backend (GB)')
     p.add_argument('--no-warmup', action='store_true')
     a = p.parse_args()
     # The scripts run from inst/python, so make input paths absolute

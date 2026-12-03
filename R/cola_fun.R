@@ -1070,6 +1070,7 @@ cdmat_py <- function(
 #' @param crs String. Projection string. String. Projection information in the case the input raster 'intif' has no spatial projection. Provide it as EPSG or ESRI string e.g. "ESRI:102028". Default value is ‘None’.
 #' @param py Python executable location. Default is obtained from `Sys.getenv("COLA_PYTHON_PATH")`
 #' @param backend String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.
+#' @param mem_gb Numeric. Memory budget in GB for the 'grid' backend (default 8). Corridors are built in blocks of nearby source points, each on a window of the raster, sized to fit this budget. Smaller values use less memory but may take longer. Results do not depend on it.
 #' @param pyscript Python script location. Default is obtained from `system.file(package = 'cola', 'python/lcc.py')`
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
 #' @param show_result Logical. Print the command line result? Default TRUE
@@ -1093,7 +1094,7 @@ lcc_py <- function(
     inshp, intif, outtif,
     maxdist, smooth, tolerance,
     ncores = as.numeric(Sys.getenv('COLA_NCORES')), crs = 'None',
-    backend = 'grid',
+    backend = 'grid', mem_gb = 8,
     dry_run = FALSE,
     show_cml = TRUE, show_result = TRUE){
   # param3 = 25000
@@ -1142,7 +1143,8 @@ lcc_py <- function(
     format(tolerance, scientific=F),
     format(ncores, scientific=F),
     crs,
-    backend)
+    backend,
+    format(mem_gb, scientific=F))
 
   (cmd_ <- paste0(
     adaptFilePath(py), ' ', paste(aargs, collapse = ' '), collapse = ''))
