@@ -2,6 +2,9 @@
 """
 Created on Mon Jul 24 14:33:54 2023
 Script to calculate pairwise cost distance matrix using Networkit.
+The optional 7th argument picks the cost distance backend:
+'grid' (default) runs bounded Dijkstra directly on the raster
+(grid_dijkstra.py); 'networkit' uses the original Networkit graph.
 @author: pj276
 """
 
@@ -10,6 +13,7 @@ Script to calculate pairwise cost distance matrix using Networkit.
 import sys
 import osgeo
 import cola_functions as cf
+import grid_dijkstra as gd
 import networkit as nk
 import rasterio as rio
 from rasterio.crs import CRS
@@ -43,6 +47,13 @@ def main() -> None:
     # User provided CRS if using ascii or other file without projection info
     # Provide as epsg or esri string e.g. "ESRI:102028"
     upCRS = sys.argv[6] # Default None
+
+    # Cost distance backend (optional). 'grid' (default) runs bounded
+    # Dijkstra directly on the raster; 'networkit' builds a graph and
+    # runs Networkit SPSP. Both give the same matrix.
+    backend = sys.argv[7] if len(sys.argv) > 7 else 'grid'
+    if backend not in ('grid', 'networkit'):
+        raise Exception('Backend should be grid or networkit.')
     
     # Convert distance threshold to float or integer
     try:
@@ -100,19 +111,26 @@ def main() -> None:
     cSize = profile['transform'][0]
     
     #%%
-    # Create edges, nodeids, and mapping between old and new nodeids
-    # from resistance grid
-    edges, nodeids, idmap = cf.generate_edges(r, cSize)
-    print('Generated edges')
+    if backend == 'grid':
+        # Number valid cells for the grid search (no graph needed).
+        # nodeMap.ravel() maps flat cell ids to node ids like idmap does.
+        nodeMap, nodeids = gd.grid_nodes(r)
+        idmap = nodeMap.ravel()
+        print('Number of nodes: ' + str(len(nodeids)))
+    else:
+        # Create edges, nodeids, and mapping between old and new nodeids
+        # from resistance grid
+        edges, nodeids, idmap = cf.generate_edges(r, cSize)
+        print('Generated edges')
 
-    # Create graph (nodes only)
-    nkG = nk.Graph(len(idmap), weighted=True)
-    # Add edges to graph
-    for i in edges:
-        nkG.addEdge(i[0], i[1], w=i[2], addMissing=False, checkMultiEdge=False)
-    print('Created graph')
-    print('Number of nodes: ' + str(nkG.numberOfNodes()))
-    print('Number of edges: ' + str(nkG.numberOfEdges()))
+        # Create graph (nodes only)
+        nkG = nk.Graph(len(idmap), weighted=True)
+        # Add edges to graph
+        for i in edges:
+            nkG.addEdge(i[0], i[1], w=i[2], addMissing=False, checkMultiEdge=False)
+        print('Created graph')
+        print('Number of nodes: ' + str(nkG.numberOfNodes()))
+        print('Number of edges: ' + str(nkG.numberOfEdges()))
     #print(nk.overview(nkG))
     
     # Convert resistance grid to graph
@@ -137,13 +155,21 @@ def main() -> None:
     #%%
     # Calculate shortest path distance from each source to
     # every other source
-    spspDist = nk.distance.SPSP(nkG, sources, sources)
-    spspDist.run()
-    ccArr = spspDist.getDistances(asarray=True)
+    if backend == 'grid':
+        # Searches stop at the threshold (if any) or once every
+        # source is reached. Pairs not reached are inf.
+        maxDist = dThreshold if dThreshold > 0 else np.inf
+        ccArr = gd.cost_distance_matrix_grid(r, nodeMap, sources, cSize,
+                                             maxDist=maxDist, nThreads=nThreads)
+        ccArr[np.isinf(ccArr)] = 99887766543211
+    else:
+        spspDist = nk.distance.SPSP(nkG, sources, sources)
+        spspDist.run()
+        ccArr = spspDist.getDistances(asarray=True)
 
-    # Networkit gives inaccessible nodes the max float 64 value.
-    # Set these to nan.
-    ccArr[ccArr == np.finfo(np.float64).max] = 99887766543211
+        # Networkit gives inaccessible nodes the max float 64 value.
+        # Set these to nan.
+        ccArr[ccArr == np.finfo(np.float64).max] = 99887766543211
     #ccArr = ccArr.astype('float32')
     
     # If distance threshold is > zero, apply thresholding
