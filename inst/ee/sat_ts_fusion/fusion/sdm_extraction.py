@@ -19,7 +19,7 @@ from collections import Counter
 from datetime import datetime
 import predictors as P
 import cost as C
-
+import grid as G
 
 # =============================================================================
 # 0. ARGUMENT PARSING
@@ -104,12 +104,13 @@ GEE_ASSETS       = args.gee_assets
 TARGET_COL       = args.target_col
 WORKING_DIR      = args.working_dir
 
-
 OCCURRENCE_ASSET = (args.occurrence_asset or
                     f'{GEE_ASSETS}/{SPECIES}_occurrences_batched')
 EXPORT_FOLDER    = f'{GEE_ASSETS}/{SPECIES}_SDM_{TAG}_exports_{MODEL_ID}'
 LOG_FILE         = os.path.join(WORKING_DIR,
                                 f'completed_batches_{SPECIES}_{TAG}_{MODEL_ID}.txt')
+EECU_LOG         = os.path.join(WORKING_DIR,
+                                f'eecu_extraction_{SPECIES}_{TAG}_{MODEL_ID}.csv')
 
 # Imagery is only loaded within this distance of a batch's points; must
 # exceed the largest kernel radius so neighbourhoods are complete.
@@ -119,26 +120,14 @@ REGION_BUFFER_M  = 1.5 * max(P.KERNEL_RADII_M)
 # 2. TASK MANAGEMENT
 # =============================================================================
 
-##  Function: Create folder if doesn't exists
-def ensure_folder(path):
-    """Create an Earth Engine folder if it doesn't exist."""
-    try:
-        ee.data.getAsset(path)
-        print(f"Folder exists: {path}")
-    except ee.EEException:
-        ee.data.createAsset({"type": "FOLDER"}, path)
-        print(f"Folder created: {path}")
-
-##  Create folder if doesn't exists
-ensure_folder(GEE_ASSETS)
-
-
 def wait_for_tasks(tasks, check_interval=60):
     pending = list(tasks)
     while pending:
         still = []
         for task in pending:
             s = task.status()
+            if s['state'] in ('COMPLETED', 'FAILED'):
+                C.log_task(EECU_LOG, s, 'extraction')
             if s['state'] == 'COMPLETED':
                 eecu = s.get('batch_eecu_usage_seconds', 0)
                 print(f"OK {s['description']} ({eecu:.1f} EECU-s)")
@@ -165,6 +154,8 @@ def submit_batch_queue(task_list, max_concurrent=5, check_interval=60,
         still = []
         for item in running:
             s = item['task'].status()
+            if s['state'] in ('COMPLETED', 'FAILED'):
+                C.log_task(EECU_LOG, s, 'extraction')
             if s['state'] == 'COMPLETED':
                 eecu = s.get('batch_eecu_usage_seconds', 0)
                 n = ee.FeatureCollection(item['asset_id']).size().getInfo()
@@ -310,15 +301,22 @@ def build_extraction_task(pts, year, batch_num, first_usable, n_expected):
 # =============================================================================
 
 def ensure_folder():
-    try:
-        ee.data.createAsset({'type': 'Folder'}, EXPORT_FOLDER)
-        print(f'  Created: {EXPORT_FOLDER}')
-    except Exception as e:
-        e_str = str(e).lower()
-        if 'already exists' in e_str or 'cannot overwrite' in e_str:
-            print(f'  Exists:  {EXPORT_FOLDER}')
-        else:
-            print(f'  Error:   {EXPORT_FOLDER}: {e}')
+    # --gee_assets itself too: the GUI may point it at a folder that doesn't
+    # exist yet (Ivan's ensure_folder edit in cola, Nov 2026, which ran at
+    # import, so --estimate_only created it as well). A project root always
+    # exists and is skipped.
+    for folder in [GEE_ASSETS, EXPORT_FOLDER]:
+        if G.is_project_root(folder):
+            continue
+        try:
+            ee.data.createAsset({'type': 'Folder'}, folder)
+            print(f'  Created: {folder}')
+        except Exception as e:
+            e_str = str(e).lower()
+            if 'already exists' in e_str or 'cannot overwrite' in e_str:
+                print(f'  Exists:  {folder}')
+            else:
+                print(f'  Error:   {folder}: {e}')
 
 # =============================================================================
 # 6. MAIN
@@ -358,6 +356,7 @@ if __name__ == '__main__':
         wait_for_tasks([item['task']])
         n = ee.FeatureCollection(item['asset_id']).size().getInfo()
         print(f'Rows written: {n}/{n_pts}' + ('' if n == n_pts else '  <-- SHORT'))
+        print(C.log_summary(EECU_LOG))
 
     else:
         is_resume  = (RUN_MODE == 'resume')
@@ -400,5 +399,6 @@ if __name__ == '__main__':
                          for t in completed)
         print(f'\nDone: {len(completed)}/{len(task_list)} batches, '
               f'{total_eecu:,.0f} EECU-s')
+        print(C.log_summary(EECU_LOG))
         if len(completed) < len(task_list):
             print(f'Set --run_mode resume and rerun.')

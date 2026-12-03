@@ -4,6 +4,7 @@ Tile names must match exactly between the two, so both use these helpers.
 No Earth Engine calls at import time.
 """
 import math
+import re
 
 # Tile size follows the analysis scale so each tile stays near
 # TILE_TARGET_PX pixels per side: 2-degree MODIS tiles at 250 m (~890 px)
@@ -22,6 +23,13 @@ def auto_tile_degrees(scale):
 def safe_name(s):
     """GEE task descriptions and asset IDs disallow '+' (and '.')."""
     return s.replace('+', 'p').replace('.', 'd')
+
+
+def is_project_root(asset_path):
+    """True for a Cloud project's asset root (projects/X/assets). It always
+    exists, and ee.data.getAsset rejects it with a TypeError (checked
+    2026-11-11), so folder setup must skip it."""
+    return re.fullmatch(r'projects/[^/]+/assets/?', asset_path) is not None
 
 
 def tile_name(lon, lat, tile_degrees):

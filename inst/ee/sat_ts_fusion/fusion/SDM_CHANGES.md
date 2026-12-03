@@ -5,12 +5,321 @@ behaviour of the `sdm_*` scripts, and what the app needs to handle.
 
 - **Compared against:** scaleosdm_gee commit `51d2251`, the version these
   scripts were copied from before the first sync (PR #1).
-- **Current as of:** scaleosdm_gee `0c86769` (21 Oct 2026). The newest
+- **Current as of:** scaleosdm_gee `b52aee2` (1 Dec 2026). The newest
   changes are in the first section below.
 
 The full history and the measurements behind each change are in `CLAUDE.md`
 of the scaleosdm_gee repository (github.com/forest-rev/scaleosdm_gee,
 private).
+
+## Update, 1 Dec 2026: block-size check and accuracy across the mapped area
+
+Three additions to the cross-validation report in `sdm_model_fitting.py`
+(it, `spatial_cv.py` and `selection.py` changed). All are reporting only:
+the exported model is the same with or without them, and is always
+fitted to all the points.
+
+How the three CV scores relate:
+
+| | Predictors chosen on all points | Selection re-run per fold |
+|---|---|---|
+| Near the data (100 km blocks) | Blocked CV, `metric_blockcv` | Nested CV, `metric_nestedcv` |
+| At map distances (matched blocks) | Map CV, `metric_mapcv` | not implemented |
+
+Every CV scores the fitting procedure on part of the data, not the
+exported model itself; the exported model is one more run of the same
+procedure on all the points. Nested minus blocked shows how much
+predictor selection inflates the scores; roughly the same correction
+applies to map CV.
+
+### 1. The 100 km block size is now checked
+
+After blocked CV, fitting measures how far apart two held-out points must
+be before their errors stop being alike (a Moran's I correlogram of the
+CV residuals). If that distance is larger than `--cv_block_km`, held-out
+points still share information with training points, and fitting prints
+a warning. On the puma MODIS data the distance is 100 km, so 100 km
+blocks are large enough and the default stays. The distance is
+`cv_resid_autocorr_km` in the summary.
+
+### 2. Map-representative CV (STEP 5b2)
+
+The blocked CV above scores the model on points near other training
+points. Most of a map is farther away: across the puma range, the median
+location is 245 km from the nearest training point, and 81% are more
+than 100 km away. Fitting now runs a second blocked CV whose blocks are
+sized so held-out points are as far from the training points as the map
+is. It samples 5,000 random points in the area the model will map, tries
+block sizes from 50 to 1,200 km and keeps the best match (the approach of
+the CAST R package, `knndm`).
+
+The area comes from the new `--range_asset`. It defaults to
+`{gee_assets}/{species}_iucn_range`, the same default as prediction, and
+can be any polygon asset. If it doesn't exist, the step is skipped with a
+note. It costs one small Earth Engine read and a few seconds.
+
+Puma MODIS (2,876 points): 500 km blocks matched best.
+
+| | ORSS | AUC |
+|---|---|---|
+| OOB | 0.75 | |
+| Blocked CV, 100 km (near the data) | 0.56 | 0.70 |
+| Map-representative CV, 500 km | 0.32 | 0.60 |
+
+The gap between the last two rows shows how much the map's accuracy is
+limited by where training data exist. It should narrow as more North
+American training data are added.
+
+### 3. How stable the selected predictors are (with `--nested_cv`)
+
+Nested CV re-runs predictor selection in each fold, and the folds often
+choose different predictors from the final model (they are heavily
+correlated, so several sets predict about equally well).
+`{model_id}_rf_importance.csv` now shows, for each final predictor:
+
+- `nested_select_freq`: share of the 5 folds that chose it exactly.
+- `nested_variable_freq`: share that chose the same variable at any
+  scale. Scales often stand in for each other: on the puma embeddings
+  test set, the top predictor (population, 10 km) was chosen at 10 km by
+  1 fold of 5 but at some scale by all 5.
+
+Low values mean another sample would likely pick other predictors, so
+read importance and effect shapes by group (`_importance_groups.csv`)
+rather than per predictor. The printout also lists predictors most folds
+chose that the final model did not. Without `--nested_cv` the columns
+are absent.
+
+### New outputs
+
+| File | Change |
+|---|---|
+| `{model_id}_cv_predictions.csv` | New columns `map_block`, `map_fold`, `map_cv_pred`: the map-representative split and its held-out predictions. |
+| `{model_id}_rf_importance.csv` | With `--nested_cv`: new columns `nested_select_freq`, `nested_variable_freq`. |
+| `{model_id}_rf_summary.csv` | New rows `cv_resid_autocorr_km`, `map_cv_range_asset`, `map_cv_block_km`, `map_cv_W_km`, `map_dist_median_km`, `map_share_over_100km`, `metric_mapcv`, `metric_mapcv_fold_mean`, `metric_mapcv_fold_sd`, `mapcv_*` metrics. |
+
+### New argument
+
+| Script argument | Wrapper argument | Default |
+|---|---|---|
+| `--range_asset` | `range_asset` | `NULL`: `{gee_assets}/{species}_iucn_range` |
+
+### Comparing other methods on the map-representative split
+
+Both splits depend only on point coordinates, presence/absence and a
+fixed seed, never on the model, so any method can be scored on them.
+Use `map_fold` in place of `fold` and compare against `map_cv_pred`; the
+notes under "Comparing other methods on the same folds" below apply
+unchanged. The map split also depends on the range polygon, so use the
+same `--range_asset`.
+
+### For the GUI
+
+- **Pass the range asset the user predicts over** to
+  `sdm_model_fitting_py(range_asset = ...)` as well, so both use the same
+  area.
+- **Show both CV scores**: `metric_blockcv` as accuracy near the training
+  data and `metric_mapcv` as accuracy across the map.
+
+## Update, 30 Nov 2026: fitting reports realistic accuracy, prefers cheaper predictors and explains effects
+
+Three changes to `sdm_model_fitting.py`. It now imports three new files,
+`spatial_cv.py`, `selection.py` and `interpret.py`, which are in this
+folder (no Earth Engine calls in any of them). The conda environment
+already has what they need (scikit-learn, scipy, matplotlib).
+
+### 1. Spatially blocked cross-validation (reporting only)
+
+The fit's accuracy so far was out-of-bag (OOB). Neighbouring occurrence
+points share predictor values, so OOB is scored on points next to the
+training points and overstates accuracy. Fitting now also splits the
+points into square blocks (100 km by default), holds out whole blocks in
+5 folds, and reports accuracy on the held-out blocks. The exported model
+is unchanged. On the puma MODIS training set (2,876 points), OOB ORSS
+0.75 against blocked-CV ORSS 0.56 (AUC 0.70).
+
+Needs point coordinates in the training data. Fitting now keeps them when
+loading from GEE; a cached `{model_id}_training.csv` from before 29 Nov
+has none, so blocked CV is skipped with a note (delete the CSV to reload).
+
+The optional **nested** blocked CV (`--nested_cv`) also re-runs variable
+selection inside each fold, so the held-out blocks play no part in
+choosing predictors. It's the most realistic estimate but makes fitting
+about 5 times longer. Puma test set: OOB 0.82, blocked 0.72, nested 0.57.
+
+### 2. Cheaper predictors when two are near-duplicates
+
+Selection already dropped one of any two candidates correlated above
+0.8. It now keeps the one that's cheaper to predict in GEE: a static
+layer before the first imagery predictor, and for MODIS a 250 m metric
+before the same metric smoothed at 1, 5 or 10 km. Tested on the puma
+MODIS data: same accuracy (AUC within 0.003), and the changed selections
+cost 39% less to predict on the test tile (measured, 1,470 vs 894
+EECU-s). HLS and embeddings only get the static-first rule until their
+costs are measured. Refits will therefore select slightly different
+predictors from before; `--no_cost_tiebreak` gives the old behaviour.
+
+### 3. Importance and effect curves (STEP 5d)
+
+- **Importance is now measured on the held-out blocks** rather than the
+  training rows, so it no longer rewards what the forest memorised.
+  Predictors are also shuffled in groups, by theme (climate, terrain,
+  land cover, human, vegetation index, embedding) and by scale. Group
+  results are steadier than single predictors, which change between
+  folds.
+- **Effect curves (ALE)** show how presence probability changes across
+  each predictor's range, for the final model and each fold model.
+- **A one-word shape** per predictor (increasing, decreasing, peaked,
+  U-shaped, mixed, flat) is reported only when at least 3 of the 5 fold
+  models agree; otherwise it says `uncertain`.
+
+Adds about 2 minutes on the puma MODIS data.
+
+### New outputs in `--working_dir`
+
+| File | Contents |
+|---|---|
+| `{model_id}_rf_importance.csv` | Changed: now sorted by `heldout_rank`. New columns `label` (e.g. "Mean temperature of wettest quarter, 10km"), `unit`, `theme`, `scale`, `heldout_importance`, `heldout_pct` (share of total), `heldout_importance_sd`, `heldout_fold_sd`, `ale_range`, `shape`, `shape_final`, `shape_agreement`. The training-row columns from 31 Oct are kept. |
+| `{model_id}_importance_groups.csv` | Importance by `group_type` (feature, variable, theme, scale). |
+| `{model_id}_ale.png` | Figure of the effect curves, most important predictor first, with readable names and units. |
+| `{model_id}_ale.csv` | The curves' values (stored units; the figure converts e.g. WorldClim °C x 10 to °C). |
+| `{model_id}_cv_predictions.csv` | Per point: block, fold, held-out and OOB predictions (and nested, if run). |
+| `{model_id}_nested_cv_features.csv` | With `--nested_cv`: the predictors each fold chose. |
+| `{model_id}_rf_summary.csv` | New rows: `cost_tiebreak`, `cv_*`, `metric_blockcv*`, `blockcv_*` and `oob_*` metrics, `metric_nestedcv*`, `heldout_importance_metric`, `heldout_importance_baseline`. |
+
+All of these count as existing outputs that stop a refit under the same
+model ID unless `--overwrite`.
+
+### New arguments
+
+| Script argument | Wrapper argument | Default |
+|---|---|---|
+| `--cv_folds` | `cv_folds` | 5 (0 skips blocked CV and held-out importance) |
+| `--cv_block_km` | `cv_block_km` | 100 (checked from 1 Dec, see above) |
+| `--nested_cv` | `nested_cv` | off / `FALSE` |
+| `--no_cost_tiebreak` | `cost_tiebreak` | tie-break on / `TRUE` |
+
+`sdm_model_fitting_py()` has the four new arguments (named, after
+`categorical_threshold`); the GUI's three calls don't need to change.
+
+### Comparing other methods on the same folds
+
+`{model_id}_cv_predictions.csv` holds the train/test split. Each row is
+one point, and `row` is its row in `{model_id}_training.csv` (checked on
+the puma MODIS data: all 2,876 rows match by coordinates and presence).
+For fold k, the test set is the points with `fold == k` and the training
+set is all the others. To compare another method on the same split:
+
+- **Use the training CSV that produced the fold file.** Reloading it from
+  GEE can change the row order. With the same CSV, `--cv_block_km` and
+  `--cv_folds`, the folds come out the same every time (fixed seed).
+- **Variable selection used all points**, including each fold's test
+  points. A method that uses the model's selected predictors
+  (`{model_id}_selected_features.csv`) gets the same small advantage, so
+  the comparison is consistent but every score is a little optimistic.
+  For a strict comparison, fit with `--nested_cv`:
+  `{model_id}_nested_cv_features.csv` then lists the predictors each fold
+  chose from its training points alone. A method that selects its own
+  predictors should also select within each fold's training points.
+- **Score every method the same way** on the held-out rows, against
+  `cv_pred` (or `nested_cv_pred`). AUC is the steadiest. ORSS depends on
+  a threshold and is noisier, so if you use it, pick the threshold the
+  same way for all methods.
+- **For a single train/test split** rather than 5 folds, use fold 0 as
+  the test set. Its scores vary more than the 5-fold average.
+
+### For the GUI
+
+- **Show the blocked-CV score** (`metric_blockcv` in the summary) as the
+  model's accuracy, rather than OOB `metric_final`, which is optimistic.
+- **A "nested CV (slower)" checkbox** in the fitting panels, passing
+  `nested_cv = TRUE`.
+- **After a fit, show `{model_id}_ale.png`**, plus a short table from
+  `{model_id}_rf_importance.csv`: `label`, `heldout_pct`, `shape`.
+
+## Update, 11 Nov 2026: each GEE task's cost is logged to a CSV
+
+Extraction, the MODIS export and wall-to-wall already printed each task's
+EECU-seconds, but only to the console. GEE keeps its task history for about
+10 days, so the real cost of the June 2026 range-wide puma run can no longer
+be recovered. Each script now appends one row per finished task to a CSV in
+`--working_dir`. Failed tasks are included, because GEE charges for them
+too.
+
+| Script | Log file |
+|---|---|
+| `sdm_extraction.py` | `eecu_extraction_{species}_{source}_{scale}m_{model_id}.csv` |
+| `sdm_modis_export.py` | `eecu_export_{species}_{source}_{scale}m_{year}.csv` |
+| `sdm_wall_to_wall.py` | `eecu_prediction_{model_id}_{year}.csv` |
+
+Columns: `logged_at`, `stage` (extraction, the export stage, or
+`prediction_test`/`prediction_full`), `task`, `state`, `eecu_s`, `created`,
+`started`, `finished`, `run_min`, `task_id`. Times are UTC. The log
+accumulates across resumed runs, and each script ends by printing the
+total logged so far, for example:
+
+```
+EECU log: DIR/eecu_prediction_m5_2025.csv (673 tasks, 41.20 EECU-h logged in total)
+```
+
+Tested on one wall-to-wall tile: the logged row matched GEE's own task
+record exactly (63.68 EECU-s, same start and end times).
+
+**New argument:** `--working_dir` on `sdm_modis_export.py` and
+`sdm_wall_to_wall.py` (extraction already had it). It's optional and
+defaults to the current folder. `sdm_modis_export_py()` and
+`sdm_prediction_py()` gained `working_dir = NULL` (1 Dec) to pass it; NULL
+keeps the current folder. For the GUI: pass the user's working folder, so
+the logs land next to the other outputs. The app could also show the log total as the run's actual
+cost, next to the estimate printed before launch.
+
+### Your `ensure_folder(GEE_ASSETS)` edit, moved
+
+Extraction and export still create the `--gee_assets` folder when it's
+missing, but no longer when the script is imported. Two problems with the
+import-time version:
+
+- `--estimate_only` created the folder too, though an estimate should
+  change nothing.
+- On a project root such as the default `projects/geersprocessing/assets`,
+  `ee.data.getAsset()` raises a `TypeError`, not an `EEException`, so the
+  script crashed at start-up.
+
+Now the folder is created along with the script's other output folders,
+only when tasks are about to be launched. Project roots are skipped, since
+they always exist (`grid.is_project_root()`). Checked: an
+`--estimate_only` extraction pointed at a missing subfolder printed the
+estimate and created nothing. Your `ensure_folder(path)` function itself
+was replaced by the scripts' existing folder setup, which does the same
+thing.
+
+## Update, 31 Oct 2026: fitting saves variable importance
+
+Fitting now writes `{model_id}_rf_importance.csv` to `--working_dir`,
+next to the summary. Before this, permutation importance was only printed
+to the console, so no record was kept. The file has one row per selected
+predictor, most important first:
+
+| Column | Meaning |
+|---|---|
+| `rank` | 1 = most important |
+| `feature` | predictor name |
+| `importance` | mean drop in the fit metric (ORSS for presence/absence) when the predictor is shuffled, over 10 repeats |
+| `importance_std` | SD of that drop over the repeats |
+| `importance_pct` | share of the total (negative values counted as 0) |
+| `impurity_importance` | the random forest's built-in importance, for comparison |
+
+The importance is measured on the training data, so use it to rank
+predictors rather than as an absolute effect size. (Superseded 30 Nov
+2026: see the held-out importance above.) The two measures can
+disagree: in the puma MODIS model, elevation and bio06 rank 2nd–3rd by
+impurity but 11th–13th by permutation, probably because correlated climate
+predictors stand in for them.
+
+The new file is also one of the outputs that stop a refit under an existing
+model ID (unless `--overwrite`).
+
+For the GUI: you may want to show this table, or a bar chart of
+`importance_pct`, after a fit finishes. No arguments changed.
 
 ## Update, 21 Oct 2026: fitting and prediction fail loudly
 
@@ -253,6 +562,8 @@ reproduce the old MODIS 250 m behaviour.
 |---|---|
 | Training data (GEE tables, local CSV) | Only `year` and the `--column_train` column are carried over from the occurrence asset. New columns `predictor_source`, `scale` and `gap_years`. HLS and embeddings have different predictor columns: monthly HLS indices, bands A00–A63, and suffixes such as `_30m` and `_10m`. MODIS 250 m column names are unchanged. |
 | `{model_id}_selected_features.csv` | New `fill_value` column. |
+| `eecu_*.csv` logs | New files (11 Nov 2026): measured EECU-s and run times per GEE task, in `--working_dir`. |
+| `{model_id}_rf_importance.csv` | New file (31 Oct 2026): permutation and impurity importance of the final model's predictors. |
 | `{model_id}_rf_summary.csv` | New rows `predictor_source`, `scale` and `gap_years`. The SEDI sign is corrected, so older summaries report SEDI with the wrong sign. |
 | `_selected_features` GEE asset | New properties `predictor_source`, `scale`, `gap_years` and `fill_values` (JSON). |
 | Prediction tiles | Unchanged format: one float band, `suitability`, with ocean and water masked. |

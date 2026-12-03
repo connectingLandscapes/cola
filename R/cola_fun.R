@@ -3491,6 +3491,9 @@ localPoints2ee_py <- function(
 #' @param estimate_only Logical. Only print the cost estimate. Default FALSE
 #' @param keep_intermediate Logical. Keep the annual, merged and gap-filled assets in
 #' [BASE_FOLDER]/temp instead of deleting each once used (uses GEE storage). Default FALSE
+#' @param working_dir String. Local folder for the EECU log
+#' (eecu_export_[SPECIES]_modis_[SCALE]m_[TARGET_YEAR].csv, each task's measured cost).
+#' NULL writes it to R's working directory. Skip spaces.
 #' @param min_year,max_year,crs No longer used (CRS is fixed to EPSG:4326; years
 #' are checked against the data coverage). Accepted and ignored.
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
@@ -3517,6 +3520,7 @@ sdm_modis_export_py <- function(py = Sys.getenv("COLA_PYTHON_PATH"),
                          range_asset,
                          estimate_only = FALSE,
                          keep_intermediate = FALSE,
+                         working_dir = NULL,
                          min_year = NULL, max_year = NULL, crs = NULL,
                          show_cml = TRUE, show_result = TRUE,
                          dry_run = FALSE){
@@ -3547,7 +3551,8 @@ sdm_modis_export_py <- function(py = Sys.getenv("COLA_PYTHON_PATH"),
              '--gee_assets', gee_assets,
              '--range_asset', range_asset,
              if (isTRUE(estimate_only)) '--estimate_only',
-             if (isTRUE(keep_intermediate)) '--keep_intermediate')
+             if (isTRUE(keep_intermediate)) '--keep_intermediate',
+             if (!is.null(working_dir)) c('--working_dir', working_dir))
 
   ### Create CMD
   (cmd_ <- paste0(quotepath(py), ' ', quotepath(pyscript), ' ',
@@ -3749,6 +3754,20 @@ sdm_extract_py <- function(
 #' @param scale Integer. Must match extraction; NULL for the source's native resolution.
 #' @param imp_thresh Float. Relative importance threshold for feature pruning. Default is 0.10
 #' @param categorical_threshold Integer. Max unique values to treat a variable as categorical. Default is 20
+#' @param cv_folds Integer. Folds for spatially blocked cross-validation of the final model
+#' (reporting only; 0 skips it, and then held-out importance too). Default 5
+#' @param cv_block_km Numeric. Block size (km) for the near-data blocked CV. Default 100;
+#' fitting warns if the CV residuals stay spatially correlated beyond it
+#' @param range_asset String. EE path of the polygon the model will map (pass the same
+#' one as to sdm_prediction_py()). Used for a second, map-representative blocked CV
+#' whose block size matches how far map locations are from training points. NULL uses
+#' [GEE_ASSETS]/[SPECIES]_iucn_range; if that does not exist the step is skipped.
+#' @param nested_cv Logical. Also run nested blocked CV, which re-runs variable selection
+#' inside each fold: the honest accuracy estimate, but fitting takes about cv_folds times
+#' longer. Reporting only. Default FALSE
+#' @param cost_tiebreak Logical. Among highly correlated candidate predictors keep the one
+#' cheapest to predict in GEE (MODIS: finer kernel scales). FALSE reproduces models fitted
+#' before 2026-11-30. Default TRUE
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
 #' @param show_result Logical. Print the command line result? Default TRUE
 #' @param dry_run Logical. Only create the command line and not run it. Default FALSE
@@ -3764,6 +3783,13 @@ sdm_extract_py <- function(
 #' OUTPUT_FEATURES = [WORKING_DIR]/[MODEL_ID]_selected_features.csv
 #' OUTPUT_SIZING   = [WORKING_DIR]/[MODEL_ID]_rf_sizing.csv
 #' OUTPUT_SUMMARY  = [WORKING_DIR]/[MODEL_ID]_rf_summary.csv
+#' OUTPUT_IMPORTANCE = [WORKING_DIR]/[MODEL_ID]_rf_importance.csv (one row per predictor:
+#'   readable label, unit, theme, held-out importance share, effect shape)
+#' OUTPUT_IMP_GROUPS = [WORKING_DIR]/[MODEL_ID]_importance_groups.csv (by theme, scale, variable)
+#' OUTPUT_ALE      = [WORKING_DIR]/[MODEL_ID]_ale.csv and _ale.png (effect curves)
+#' OUTPUT_CV       = [WORKING_DIR]/[MODEL_ID]_cv_predictions.csv (train/test folds and
+#'   held-out predictions, near-data and map-representative)
+#' OUTPUT_NESTED_FEATURES = [WORKING_DIR]/[MODEL_ID]_nested_cv_features.csv (nested_cv only)
 #' @author Ivan Gonzalez <ig299@@nau.edu>
 #' @author Patrick Jantz <Patrick.Jantz@@gmail.com>
 #' @export
@@ -3783,6 +3809,11 @@ sdm_model_fitting_py <- function(
     scale = NULL,
     imp_thresh = 0.1,
     categorical_threshold = 20,
+    cv_folds = 5,
+    cv_block_km = 100,
+    range_asset = NULL,
+    nested_cv = FALSE,
+    cost_tiebreak = TRUE,
     overwrite = FALSE,
     show_cml = TRUE, show_result = TRUE,
     dry_run = FALSE){
@@ -3809,6 +3840,11 @@ sdm_model_fitting_py <- function(
     if (!is.null(scale)) c('--scale', scale),
     '--imp_thresh', imp_thresh,
     '--categorical_threshold', categorical_threshold,
+    '--cv_folds', cv_folds,
+    '--cv_block_km', cv_block_km,
+    if (!is.null(range_asset)) c('--range_asset', range_asset),
+    if (isTRUE(nested_cv)) '--nested_cv',
+    if (!isTRUE(cost_tiebreak)) '--no_cost_tiebreak',
     if (isTRUE(overwrite)) '--overwrite'
   )
 
@@ -3894,6 +3930,9 @@ sdm_model_fitting_py <- function(
 #' @param use_exported_metrics Logical. Read exported MODIS metric tiles instead
 #' of computing them in memory. Default FALSE
 #' @param estimate_only Logical. Only print the cost estimate. Default FALSE
+#' @param working_dir String. Local folder for the EECU log
+#' (eecu_prediction_[MODEL_ID]_[TARGET_YEAR].csv, each task's measured cost).
+#' NULL writes it to R's working directory. Skip spaces.
 #' @param crs,scale,min_year,max_year No longer used (source and scale come from
 #' the model; CRS is fixed). Accepted and ignored.
 #' @param gee_plot_code Logical. Print the code to visualize the final raster in Google Earth Engine? Default TRUE
@@ -3919,6 +3958,7 @@ sdm_prediction_py <- function(
     max_concurrent = 3,
     tile_degrees = NULL,
     estimate_only = FALSE,
+    working_dir = NULL,
     crs = NULL, scale = NULL,
     min_year = NULL, max_year = NULL,
     show_cml = TRUE, show_result = TRUE,
@@ -3949,7 +3989,8 @@ sdm_prediction_py <- function(
     '--gee_assets', gee_assets,
     '--range_asset', range_asset,
     if (isTRUE(use_exported_metrics)) '--use_exported_metrics',
-    if (isTRUE(estimate_only)) '--estimate_only')
+    if (isTRUE(estimate_only)) '--estimate_only',
+    if (!is.null(working_dir)) c('--working_dir', working_dir))
 
   (cmd_ <- paste0(
     adaptFilePath(py), ' ', paste(aargs, collapse = ' '), collapse = ''))
