@@ -15,6 +15,8 @@ lcc_py(
   tolerance,
   ncores = as.numeric(Sys.getenv("COLA_NCORES")),
   crs = "None",
+  backend = "grid",
+  mem_gb = 8,
   dry_run = FALSE,
   show_cml = TRUE,
   show_result = TRUE
@@ -40,6 +42,10 @@ lcc_py(
 \item{ncores}{Numeric. Number of cores. Number of CPU cores to run the analysis}
 
 \item{crs}{String. Projection string. String. Projection information in the case the input raster 'intif' has no spatial projection. Provide it as EPSG or ESRI string e.g. "ESRI:102028". Default value is ‘None’.}
+
+\item{backend}{String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.}
+
+\item{mem_gb}{Numeric. Memory budget in GB for the 'grid' backend (default 8). Corridors are built in blocks of nearby source points, each on a window of the raster, sized to fit this budget. Smaller values use less memory but may take longer. Results do not depend on it.}
 
 \item{dry_run}{Logical. Only create the command line and not run it. Default FALSE}
 
