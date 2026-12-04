@@ -10,6 +10,9 @@ The optional 10th argument picks the cost distance backend:
 'grid' (default) runs bounded Dijkstra directly on the raster
 (grid_dijkstra.py), summing kernels without storing distance
 arrays; 'networkit' uses the original Networkit graph and SPSP.
+With 'grid', each source is searched only on a window of its kernel
+radius, and sources run in tiles sized so that peak memory stays within
+the optional 11th argument, a memory budget in GB (default 8).
 @author: pj276
 """
 
@@ -69,6 +72,13 @@ def main() -> None:
     backend = sys.argv[10] if len(sys.argv) > 10 else 'grid'
     if backend not in ('grid', 'networkit'):
         raise Exception('Backend should be grid or networkit.')
+
+    # Memory budget in GB for the grid backend (optional)
+    memGB = sys.argv[11] if len(sys.argv) > 11 else 8
+    try:
+        memGB = float(memGB)
+    except ValueError:
+        raise Exception('Memory budget must be a number (GB).')
 
     # Convert kernel volume to float or integer
     try:
@@ -138,11 +148,9 @@ def main() -> None:
     
     #%%
     if backend == 'grid':
-        # Number valid cells for the grid search (no graph needed).
-        # nodeMap.ravel() maps flat cell ids to node ids like idmap does.
-        nodeMap, nodeids = gd.grid_nodes(r)
-        idmap = nodeMap.ravel()
-        print('Number of nodes: ' + str(len(nodeids)))
+        # The grid search works on raster windows directly; no graph
+        # or node numbering is needed.
+        print('Number of nodes: ' + str(np.count_nonzero(r >= 1)))
     else:
         # Create edges, nodeids, and mapping between old and new nodeids
         # from resistance grid
@@ -196,18 +204,26 @@ def main() -> None:
                 print('Ignoring ' + str(nPts - len(cinds)) + " source point(s) with no data values.", flush=True)
             # Get unique indices
             cinds = np.unique(cinds,axis=0)
-            # Convert to list
-            sources = [(i[0]*r.shape[1])+i[1] for i in cinds]
-            # Convert to networkit nodeids
-            sources = [idmap[n] for n in sources]
+            if backend == 'grid':
+                # Raster rows and columns of the sources
+                srcRows = np.asarray(cinds[:,0], dtype=np.int64)
+                srcCols = np.asarray(cinds[:,1], dtype=np.int64)
+                sources = list(range(len(cinds)))
+            else:
+                # Convert to list
+                sources = [(i[0]*r.shape[1])+i[1] for i in cinds]
+                # Convert to networkit nodeids
+                sources = [idmap[n] for n in sources]
             print("Number of valid sources = " + str(len(sources)), flush=True)
 
 
     if backend == 'grid':
-        # Bounded Dijkstra on the grid; kernels are summed as each
+        # Bounded Dijkstra on raster windows; kernels are summed as each
         # source is searched, so no distance array is stored
-        ccArr = gd.crk_grid(r, nodeMap, sources, cSize, dThreshold, tForm,
-                            tkv=tkv, kvol=kvol, nThreads=nThreads)
+        ksum = gd.crk_windowed(r, srcRows, srcCols, cSize, dThreshold, tForm,
+                               tkv=tkv, kvol=kvol, memGB=memGB, nThreads=nThreads)
+        dArr = ksum.astype('float32')
+        del ksum
     else:
         # Calculate shortest path distance from each source to every
         # cell in the landscape
@@ -271,13 +287,13 @@ def main() -> None:
     
         # Sum kernels
         ccArr = np.sum(ccArr, axis=0)
-    # Create 1D zeros array to hold kernel values
-    dArr = np.zeros([r.shape[0]*r.shape[1]], 'float32')
-    # Update with kernel values
-    dArr[nodeids] = ccArr
-    del ccArr
-    # Reshape into rectangular array
-    dArr = dArr.reshape(r.shape[0],r.shape[1])
+        # Create 1D zeros array to hold kernel values
+        dArr = np.zeros([r.shape[0]*r.shape[1]], 'float32')
+        # Update with kernel values
+        dArr[nodeids] = ccArr
+        del ccArr
+        # Reshape into rectangular array
+        dArr = dArr.reshape(r.shape[0],r.shape[1])
 
     # Calculate quantiles of values > 0 and write to csv
     qDf = np.quantile(dArr[dArr>0],np.arange(0,1.01,0.01))

@@ -24,10 +24,11 @@ same as Networkit's to the last bit:
 Memory per thread is about 2 x (number of valid cells) x 8 bytes plus a
 heap, instead of a (sources x cells) distance array.
 
-Least cost corridors (lcc_grid) use a windowed form of the search that
-works on raster windows rather than node ids: sources are split into
-blocks of nearby points and each block's distances are kept only on a
-window around it, sized so that peak memory fits a budget.
+Least cost corridors (lcc_grid) and kernels (crk_windowed) use a
+windowed form of the search that works on raster windows rather than
+node ids: sources are split into blocks of nearby points and each
+block's distances or kernels are kept only on a window around it, sized
+so that peak memory fits a budget.
 """
 
 import time
@@ -375,6 +376,40 @@ def _set_threads(nThreads, nSources):
     return max(1, min(nThreads, nSources))
 
 
+def _kernel_params(tForm, dThreshold, tkv, kvol):
+    """
+    Kernel shape code, threshold, cutoff value, search radius and volume
+    constant for crk.py's kernel settings.
+    """
+    if tForm not in KERNEL_SHAPES:
+        raise ValueError('Kernel shape should be one of ' + ', '.join(KERNEL_SHAPES))
+    shape = KERNEL_SHAPES[tForm]
+    dThreshold = float(dThreshold)
+    # Kernel cutoff value and the matching search radius. The radius has
+    # a small margin; crk.py's own cutoff test is then applied exactly in
+    # _kernel(), so cells just past the radius would have contributed 0.
+    margin = 1 + 1e-9
+    if shape == 0:
+        kCut = 0.0
+        maxDist = dThreshold * margin
+    elif shape == 1:
+        kCut = 1 / (dThreshold + 1)
+        maxDist = dThreshold * margin
+    elif shape == 2:
+        # crk.py compares 1/(d**2 + 1) to 1/(dThreshold + 1), so the
+        # inversesquare kernel reaches d = sqrt(dThreshold)
+        kCut = 1 / (dThreshold + 1)
+        maxDist = np.sqrt(dThreshold) * margin
+    else:
+        dispScale = dThreshold / 4
+        kCut = float(np.exp(-1 * ((dThreshold**2) / (2 * (dispScale**2)))))
+        maxDist = dThreshold * margin
+    volConst = 1.0
+    if tkv == 'yes':
+        volConst = float(kvol * 3 / (np.pi * dThreshold**2))
+    return shape, dThreshold, float(kCut), float(maxDist), volConst
+
+
 def crk_grid(r, nodeMap, sources, cellSize, dThreshold, tForm,
              tkv='no', kvol=1, nThreads=1):
     """
@@ -406,33 +441,8 @@ def crk_grid(r, nodeMap, sources, cellSize, dThreshold, tForm,
     ksum : 1d float64 array
         Summed kernel value of each node (zero where no kernel reaches).
     """
-    if tForm not in KERNEL_SHAPES:
-        raise ValueError('Kernel shape should be one of ' + ', '.join(KERNEL_SHAPES))
-    shape = KERNEL_SHAPES[tForm]
-    dThreshold = float(dThreshold)
-    # Kernel cutoff value and the matching search radius. The radius has
-    # a small margin; crk.py's own cutoff test is then applied exactly in
-    # _kernel(), so cells just past the radius would have contributed 0.
-    margin = 1 + 1e-9
-    if shape == 0:
-        kCut = 0.0
-        maxDist = dThreshold * margin
-    elif shape == 1:
-        kCut = 1 / (dThreshold + 1)
-        maxDist = dThreshold * margin
-    elif shape == 2:
-        # crk.py compares 1/(d**2 + 1) to 1/(dThreshold + 1), so the
-        # inversesquare kernel reaches d = sqrt(dThreshold)
-        kCut = 1 / (dThreshold + 1)
-        maxDist = np.sqrt(dThreshold) * margin
-    else:
-        dispScale = dThreshold / 4
-        kCut = float(np.exp(-1 * ((dThreshold**2) / (2 * (dispScale**2)))))
-        maxDist = dThreshold * margin
-    volConst = 1.0
-    if tkv == 'yes':
-        volConst = float(kvol * 3 / (np.pi * dThreshold**2))
-
+    shape, dThreshold, kCut, maxDist, volConst = _kernel_params(tForm, dThreshold,
+                                                               tkv, kvol)
     nodeRows, nodeCols, halfRes = _node_arrays(r, nodeMap)
     sources = np.ascontiguousarray(sources, dtype=np.int64)
     if len(sources) == 0:
@@ -948,3 +958,256 @@ def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
     if verbose:
         print(f'Corridors took {time.perf_counter() - tic:.1f} s', flush=True)
     return counts
+
+
+#%%
+# Windowed cumulative resistant kernels
+#
+# A source's kernel reaches only cells within its search radius, and
+# since resistance >= 1 those cells, and every path to them, lie within
+# radius / cellSize cells of the source. Each search therefore runs on
+# that window of the raster. Sources are split into tiles of nearby
+# points; tiles run in parallel, each summing its kernels into a buffer
+# over the tile's window, and the buffers are then added to the surface
+# in tile order, so no two threads write the same cell.
+@njit(cache=True)
+def _wcrk_tile(r, srcR, srcC, idx, margin, cellSize, maxDist, shape,
+               dThreshold, kCut, volConst, tr0, tc0, acc, dist):
+    """Kernels of sources idx summed into acc, the tile's window buffer
+    with its top left cell at raster row tr0, column tc0. Returns the
+    raster rows and columns (r0, r1, c0, c1) of the cells given a value,
+    with r1 = 0 if none were."""
+    nRows, nCols = r.shape
+    br0, br1, bc0, bc1 = nRows, 0, nCols, 0
+    heapK = np.empty(1024, dtype=np.float64)
+    heapV = np.empty(1024, dtype=np.int64)
+    touched = np.empty(1024, dtype=np.int64)
+    noTargets = np.full((1, 1), -1, dtype=np.int64)
+    for i in range(idx.shape[0]):
+        s = idx[i]
+        if margin < 0:
+            r0, r1, c0, c1 = 0, nRows, 0, nCols
+        else:
+            r0 = max(0, srcR[s] - margin)
+            r1 = min(nRows, srcR[s] + margin + 1)
+            c0 = max(0, srcC[s] - margin)
+            c1 = min(nCols, srcC[s] + margin + 1)
+        rw = r[r0:r1, c0:c1]
+        wc = c1 - c0
+        nTouched, heapK, heapV, touched = _wsearch(
+            srcR[s] - r0, srcC[s] - c0, rw, cellSize, maxDist, noTargets, 0, 0,
+            0, dist, heapK, heapV, touched)
+        for j in range(nTouched):
+            v = touched[j]
+            k = _kernel(dist[v], shape, dThreshold, kCut)
+            if k > 0:
+                q = v // wc
+                gr = r0 + q
+                gc = c0 + v - q * wc
+                acc[gr - tr0, gc - tc0] += k * volConst
+                br0 = min(br0, gr)
+                br1 = max(br1, gr + 1)
+                bc0 = min(bc0, gc)
+                bc1 = max(bc1, gc + 1)
+            dist[v] = np.inf
+    return br0, br1, bc0, bc1
+
+
+@njit(parallel=True, cache=True)
+def _merge_tiles(total, bufs, tWin, boxes):
+    """Add each tile's buffer to total over the cells its kernels reached
+    (boxes), zeroing the buffer as it goes. Parallel over raster rows,
+    with tiles added in order, so no two threads write the same cell and
+    the sums do not depend on scheduling."""
+    lo = total.shape[0]
+    hi = 0
+    for t in range(boxes.shape[0]):
+        lo = min(lo, boxes[t, 0])
+        hi = max(hi, boxes[t, 1])
+    for gr in prange(lo, hi):
+        for t in range(boxes.shape[0]):
+            if gr < boxes[t, 0] or gr >= boxes[t, 1]:
+                continue
+            w = tWin[t, 3] - tWin[t, 2]
+            base = (gr - tWin[t, 0]) * w - tWin[t, 2]
+            for gc in range(boxes[t, 2], boxes[t, 3]):
+                total[gr, gc] += bufs[t, base + gc]
+                bufs[t, base + gc] = 0.0
+
+
+@njit(parallel=True, cache=True)
+def _wcrk_wave(r, srcR, srcC, order, tStart, tWin, margin, cellSize, maxDist,
+               shape, dThreshold, kCut, volConst, bufs, dists, boxes):
+    """One tile per buffer: tile t has sources order[tStart[t]:tStart[t + 1]]
+    and window tWin[t] (r0, r1, c0, c1). The cells its kernels reach go
+    in boxes[t]."""
+    for t in prange(tWin.shape[0]):
+        h = tWin[t, 1] - tWin[t, 0]
+        w = tWin[t, 3] - tWin[t, 2]
+        acc = bufs[t, :h * w].reshape((h, w))
+        b0, b1, b2, b3 = _wcrk_tile(r, srcR, srcC, order[tStart[t]:tStart[t + 1]],
+                                    margin, cellSize, maxDist, shape, dThreshold,
+                                    kCut, volConst, tWin[t, 0], tWin[t, 2], acc,
+                                    dists[t])
+        boxes[t, 0] = b0
+        boxes[t, 1] = b1
+        boxes[t, 2] = b2
+        boxes[t, 3] = b3
+
+
+@njit(parallel=True, cache=True)
+def _wcrk_private(r, srcR, srcC, order, margin, cellSize, maxDist, shape,
+                  dThreshold, kCut, volConst, nThreads, srcW):
+    """Each thread sums the kernels of sources order[t::nThreads] into its
+    own raster-sized buffer; the buffers are then added in thread order."""
+    nRows, nCols = r.shape
+    acc = np.zeros((nThreads, nRows, nCols))
+    for t in prange(nThreads):
+        dist = np.full(srcW, np.inf)
+        _wcrk_tile(r, srcR, srcC, order[t::nThreads], margin, cellSize, maxDist,
+                   shape, dThreshold, kCut, volConst, 0, 0, acc[t], dist)
+    total = np.zeros((nRows, nCols))
+    for i in prange(nRows):
+        for t in range(nThreads):
+            total[i] += acc[t, i]
+    return total
+
+
+def plan_crk_tiles(rows, cols, margin, shape, nThreads, availBytes, cap=None):
+    """
+    Choose tiles for crk_windowed(): start from one tile per thread and
+    halve the tile size until nThreads tiles' buffers fit availBytes; if
+    single-source tiles still do not fit, run fewer tiles at a time.
+
+    Returns a dict with the tiles (source indices), their windows, the
+    tile size cap, the number of tiles run at a time (slots), the largest
+    tile window and source window (cells) and the estimated peak bytes.
+    """
+    n = len(rows)
+    if margin < 0:
+        srcW = shape[0] * shape[1]
+    else:
+        srcW = min(shape[0], 2 * margin + 1) * min(shape[1], 2 * margin + 1)
+    fixedCap = cap is not None
+    if not fixedCap:
+        cap = max(1, -(-n // max(1, nThreads)))
+    idx = np.arange(n)
+    while True:
+        tiles = kd_blocks(rows, cols, idx, cap)
+        wins = np.array([_block_window(rows, cols, b, margin, shape) for b in tiles],
+                        dtype=np.int64)
+        tileW = int(((wins[:, 1] - wins[:, 0]) * (wins[:, 3] - wins[:, 2])).max())
+        slots = max(1, min(nThreads, len(tiles)))
+        # A tile's buffer (8 bytes a cell), and a search's distances,
+        # touched list and heap (about 32 bytes a source window cell)
+        per = 8 * tileW + 32 * srcW
+        if fixedCap or slots * per <= availBytes or cap == 1:
+            break
+        cap = (cap + 1) // 2
+    while slots > 1 and slots * per > availBytes:
+        slots -= 1
+    return dict(tiles=tiles, windows=wins, cap=cap, slots=slots, tileW=tileW,
+                srcW=srcW, need=slots * per)
+
+
+def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
+                 kvol=1, memGB=8, nThreads=1, cap=None, verbose=True):
+    """
+    Cumulative resistant kernel surface, as crk.py computes it, with each
+    source searched on a window of its kernel radius, so that peak memory
+    stays within memGB.
+
+    Parameters
+    ----------
+    r : 2d numpy array
+        Resistance grid (float32), after cf.checkNoData and cf.checkRasterVals.
+    srcRows, srcCols : 1d int arrays
+        Raster row and column of each (unique) source.
+    cellSize, dThreshold, tForm, tkv, kvol, nThreads :
+        As for crk_grid().
+    memGB : float
+        Memory budget in GB for the raster, the kernel surface and the
+        tile buffers.
+    cap : int, optional
+        Tile size to use instead of the planned one (for testing).
+
+    Returns
+    -------
+    ksum : 2d float64 array, raster shaped
+        Summed kernel value of each cell (zero where no kernel reaches).
+
+    Notes
+    -----
+    When a raster-sized buffer per thread fits memGB, each thread sums
+    its share of the sources into its own buffer. Otherwise sources are
+    split into tiles of nearby points, run a few tiles at a time, each
+    into a buffer over its window. Either way the sums are taken in a
+    fixed order, so the result does not depend on how threads are
+    scheduled. It can differ from crk_grid() in the last bits because
+    the sums are taken in a different order.
+    """
+    tic = time.perf_counter()
+    shape, dThreshold, kCut, maxDist, volConst = _kernel_params(tForm, dThreshold,
+                                                               tkv, kvol)
+    srcR = np.ascontiguousarray(srcRows, dtype=np.int64)
+    srcC = np.ascontiguousarray(srcCols, dtype=np.int64)
+    if len(srcR) == 0:
+        return np.zeros(r.shape)
+    r = np.ascontiguousarray(r, dtype=np.float32)
+    margin = _margin(maxDist, cellSize)
+    # Raster, kernel surface (8 bytes a cell), and crk.py's float32 copy
+    fixed = r.nbytes + 12 * r.size
+    avail = memGB * 2**30 - fixed
+    if avail <= 0:
+        raise MemoryError(f'The raster and kernel surface alone need '
+                          f'{fixed / 2**30:.2f} GB, more than the {memGB} GB budget.')
+    nThreads = _set_threads(nThreads, len(srcR))
+    # Fastest when it fits: a raster-sized buffer per thread, with sources
+    # dealt out in turn so that threads get similar work
+    srcW = r.size if margin < 0 else (min(r.shape[0], 2 * margin + 1) *
+                                      min(r.shape[1], 2 * margin + 1))
+    privNeed = nThreads * (8 * r.size + 32 * srcW)
+    if cap is None and privNeed <= avail:
+        if verbose:
+            print(f'Kernels on {nThreads} thread(s), each with its own surface; search '
+                  f'window up to {srcW:,} cells; estimated peak '
+                  f'{(privNeed + fixed) / 2**30:.3g} GB', flush=True)
+        order = np.concatenate(kd_blocks(srcR, srcC, np.arange(len(srcR)), 1)).astype(np.int64)
+        total = _wcrk_private(r, srcR, srcC, order, margin, float(cellSize), maxDist,
+                              shape, dThreshold, kCut, volConst, nThreads, srcW)
+        if verbose:
+            print(f'Kernels took {time.perf_counter() - tic:.1f} s', flush=True)
+        return total
+    total = np.zeros(r.shape)
+    plan = plan_crk_tiles(srcR, srcC, margin, r.shape, nThreads, avail, cap)
+    if cap is None and plan['need'] > avail:
+        raise MemoryError(f'Even one source at a time needs '
+                          f'{(plan["need"] + fixed) / 2**30:.2f} GB, more than the '
+                          f'{memGB} GB budget.')
+    tiles, wins, slots = plan['tiles'], plan['windows'], plan['slots']
+    nTiles = len(tiles)
+    nWaves = -(-nTiles // slots)
+    if verbose:
+        print(f'Kernels in {nTiles} tile(s) of up to {plan["cap"]} sources, {slots} at a '
+              f'time; search window up to {plan["srcW"]:,} cells; '
+              f'estimated peak {(plan["need"] + fixed) / 2**30:.3g} GB', flush=True)
+    bufs = np.zeros((slots, plan['tileW']))
+    dists = np.full((slots, plan['srcW']), np.inf)
+    step = max(1, -(-nWaves // 10))  # about 10 progress lines
+    for wv, t0 in enumerate(range(0, nTiles, slots)):
+        ts = list(range(t0, min(t0 + slots, nTiles)))
+        order = np.concatenate([tiles[t] for t in ts]).astype(np.int64)
+        tStart = np.zeros(len(ts) + 1, dtype=np.int64)
+        tStart[1:] = np.cumsum([len(tiles[t]) for t in ts])
+        tWin = np.ascontiguousarray(wins[ts])
+        boxes = np.zeros((len(ts), 4), dtype=np.int64)
+        _wcrk_wave(r, srcR, srcC, order, tStart, tWin, margin, float(cellSize),
+                   maxDist, shape, dThreshold, kCut, volConst, bufs, dists, boxes)
+        # Add the tile buffers to the surface in tile order
+        _merge_tiles(total, bufs, tWin, boxes)
+        if verbose and nWaves > 1 and ((wv + 1) % step == 0 or wv + 1 == nWaves):
+            print(f'{t0 + len(ts)}/{nTiles} tiles, {time.perf_counter() - tic:.1f} s',
+                  flush=True)
+    if verbose:
+        print(f'Kernels took {time.perf_counter() - tic:.1f} s', flush=True)
+    return total

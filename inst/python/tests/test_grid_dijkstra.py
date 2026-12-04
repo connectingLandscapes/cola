@@ -196,17 +196,21 @@ def read_tif(path):
 
 
 def test_crk_script_backends_agree():
-    """End to end: crk.py writes the same raster with either backend."""
+    """End to end: crk.py writes the same raster with either backend,
+    including with a memory budget small enough to run one tile at a time."""
     with tempfile.TemporaryDirectory() as tmp:
         xyf, rg = write_inputs(tmp)
         for tForm, tkv in (('linear', 'no'), ('gaussian', 'yes')):
             out = {}
-            for backend in ('networkit', 'grid'):
-                ofile = os.path.join(tmp, 'crk_' + backend + '.tif')
-                run_script('crk.py', [xyf, rg, ofile, 40000, tForm, tkv, 3, 2, 'None', backend])
-                out[backend] = read_tif(ofile)
-            assert out['grid'].max() > 0
-            np.testing.assert_allclose(out['grid'], out['networkit'], rtol=1e-6, atol=0)
+            for backend, memGB in (('networkit', 8), ('grid', 8), ('grid', 0.0003)):
+                ofile = os.path.join(tmp, f'crk_{backend}_{memGB}.tif')
+                run_script('crk.py', [xyf, rg, ofile, 40000, tForm, tkv, 3, 2, 'None',
+                                      backend, memGB])
+                out[(backend, memGB)] = read_tif(ofile)
+            ref = out[('networkit', 8)]
+            for key in (('grid', 8), ('grid', 0.0003)):
+                assert out[key].max() > 0
+                np.testing.assert_allclose(out[key], ref, rtol=1e-6, atol=0, err_msg=str(key))
 
 
 def test_distance_matrix_matches_networkit():
@@ -391,6 +395,52 @@ def test_lcc_grid_memory_budget():
     try:
         gd.lcc_grid(r, rows, cols, pairs, cSize, dThr, 0, memGB=r.nbytes * 4 / 2**30,
                     verbose=False)
+    except MemoryError:
+        pass
+    else:
+        raise AssertionError('expected MemoryError')
+
+
+def test_crk_windowed_matches_grid():
+    """Windowed kernels equal full-raster kernels (to rounding, as the sums
+    are taken in a different order) for any tile size and thread count,
+    and reach exactly the same cells."""
+    cases = [(low_raster(11), 10.0), (low_raster(12), 1.0),
+             (make_raster(3, shape=(60, 70), integer=True), 100.0)]
+    for r, cSize in cases:
+        rows, cols = pick_cells(r, 30, 5)
+        nodeMap, nodeids = gd.grid_nodes(r)
+        for dCells in (5, 20, 1e6):
+            for tForm in gd.KERNEL_SHAPES:
+                dThr = dCells * cSize * 2.0
+                if tForm == 'inversesquare':
+                    dThr = dThr**2
+                for tkv, kvol in (('no', 1), ('yes', 5)):
+                    ref = np.zeros(r.size)
+                    ref[nodeids] = gd.crk_grid(r, nodeMap, nodeMap[rows, cols], cSize,
+                                               dThr, tForm, tkv, kvol, nThreads=4)
+                    ref = ref.reshape(r.shape)
+                    for cap, nThreads in ((None, 4), (1, 4), (3, 3), (None, 1)):
+                        got = gd.crk_windowed(r, rows, cols, cSize, dThr, tForm, tkv, kvol,
+                                              nThreads=nThreads, cap=cap, verbose=False)
+                        msg = str((cSize, dCells, tForm, tkv, cap, nThreads))
+                        assert np.array_equal(got > 0, ref > 0), msg
+                        np.testing.assert_allclose(got, ref, rtol=1e-12, atol=0, err_msg=msg)
+
+
+def test_crk_windowed_memory_budget():
+    r = low_raster(14)
+    cSize = 10.0
+    rows, cols = pick_cells(r, 40, 14)
+    margin = gd._margin(300.0 * (1 + 1e-9), cSize)
+    big = gd.plan_crk_tiles(rows, cols, margin, r.shape, 4, np.inf)
+    assert len(big['tiles']) == 4 and big['slots'] == 4
+    small = gd.plan_crk_tiles(rows, cols, margin, r.shape, 4, big['need'] / 3)
+    assert small['need'] <= big['need'] / 3 and len(small['tiles']) > 4
+    # Too small for even one source at a time
+    try:
+        gd.crk_windowed(r, rows, cols, cSize, 300.0, 'linear',
+                        memGB=r.nbytes * 4.5 / 2**30, verbose=False)
     except MemoryError:
         pass
     else:
