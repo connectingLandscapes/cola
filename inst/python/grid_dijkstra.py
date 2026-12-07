@@ -594,8 +594,8 @@ def window_distances(win, sources, cellSize, maxDist, h=None, pBounds=None,
 
 
 @njit(cache=True)
-def _wmatrix_thread(t, nThreads, r, srcR, srcC, cellSize, maxDist, margin,
-                    srcMap, out):
+def _wmatrix_thread(t, nThreads, r, fromR, fromC, srcR, srcC, cellSize, maxDist,
+                    margin, srcMap, out):
     nRows, nCols = r.shape
     n = srcR.shape[0]
     if margin < 0:
@@ -607,14 +607,14 @@ def _wmatrix_thread(t, nThreads, r, srcR, srcC, cellSize, maxDist, margin,
     heapK = np.empty(1024, dtype=np.float64)
     heapV = np.empty(1024, dtype=np.int64)
     touched = np.empty(1024, dtype=np.int64)
-    for s in range(t, n, nThreads):
+    for s in range(t, fromR.shape[0], nThreads):
         if margin < 0:
             r0, r1, c0, c1 = 0, nRows, 0, nCols
         else:
-            r0 = max(0, srcR[s] - margin)
-            r1 = min(nRows, srcR[s] + margin + 1)
-            c0 = max(0, srcC[s] - margin)
-            c1 = min(nCols, srcC[s] + margin + 1)
+            r0 = max(0, fromR[s] - margin)
+            r1 = min(nRows, fromR[s] + margin + 1)
+            c0 = max(0, fromC[s] - margin)
+            c1 = min(nCols, fromC[s] + margin + 1)
         rw = r[r0:r1, c0:c1]
         wc = c1 - c0
         nIn = 0
@@ -622,7 +622,7 @@ def _wmatrix_thread(t, nThreads, r, srcR, srcC, cellSize, maxDist, margin,
             if srcR[j] >= r0 and srcR[j] < r1 and srcC[j] >= c0 and srcC[j] < c1:
                 nIn += 1
         nTouched, heapK, heapV, touched = _wsearch(
-            srcR[s] - r0, srcC[s] - c0, rw, cellSize, maxDist, srcMap, r0, c0,
+            fromR[s] - r0, fromC[s] - c0, rw, cellSize, maxDist, srcMap, r0, c0,
             nIn, dist, heapK, heapV, touched)
         # Targets are settled, or unreached (inf)
         for j in range(n):
@@ -633,11 +633,11 @@ def _wmatrix_thread(t, nThreads, r, srcR, srcC, cellSize, maxDist, margin,
 
 
 @njit(parallel=True, cache=True)
-def _wmatrix(r, srcR, srcC, cellSize, maxDist, margin, srcMap, nThreads):
-    out = np.full((srcR.shape[0], srcR.shape[0]), np.inf)
+def _wmatrix(r, fromR, fromC, srcR, srcC, cellSize, maxDist, margin, srcMap, nThreads):
+    out = np.full((fromR.shape[0], srcR.shape[0]), np.inf)
     for t in prange(nThreads):
-        _wmatrix_thread(t, nThreads, r, srcR, srcC, cellSize, maxDist, margin,
-                        srcMap, out)
+        _wmatrix_thread(t, nThreads, r, fromR, fromC, srcR, srcC, cellSize, maxDist,
+                        margin, srcMap, out)
     return out
 
 
@@ -658,17 +658,35 @@ def cost_distance_matrix_window(r, srcRows, srcCols, cellSize, maxDist=np.inf,
     full-raster arrays are made. Pairs farther apart than maxDist, or
     unreachable, are inf.
     """
-    srcR = np.ascontiguousarray(srcRows, dtype=np.int64)
-    srcC = np.ascontiguousarray(srcCols, dtype=np.int64)
+    return target_distances_window(r, srcRows, srcCols, srcRows, srcCols, cellSize,
+                                   maxDist, nThreads)
+
+
+def target_distances_window(r, fromRows, fromCols, tgtRows, tgtCols, cellSize,
+                            maxDist=np.inf, nThreads=1):
+    """
+    Cost distance from each of the sources (fromRows, fromCols) to each
+    target (tgtRows, tgtCols), as cost_distance_matrix_window() computes
+    it: each search runs on the window of maxDist around its source,
+    clipped to r. Returns a (sources, targets) array, inf where farther
+    than maxDist, unreachable or outside the source's window.
+
+    r may be a window of a larger raster, if every source's window
+    clipped to the raster lies inside it; distances are then the same.
+    """
+    fromR = np.ascontiguousarray(fromRows, dtype=np.int64)
+    fromC = np.ascontiguousarray(fromCols, dtype=np.int64)
+    srcR = np.ascontiguousarray(tgtRows, dtype=np.int64)
+    srcC = np.ascontiguousarray(tgtCols, dtype=np.int64)
     n = len(srcR)
-    if n == 0:
-        return np.full((0, 0), np.inf)
+    if len(fromR) == 0 or n == 0:
+        return np.full((len(fromR), n), np.inf)
     srcMap = np.full(r.shape, -1, dtype=np.int64)
     srcMap[srcR, srcC] = np.arange(n)
     if np.count_nonzero(srcMap >= 0) != n:
-        raise ValueError('Sources should be unique.')
-    nThreads = _set_threads(nThreads, n)
-    return _wmatrix(np.ascontiguousarray(r, dtype=np.float32), srcR, srcC,
+        raise ValueError('Targets should be unique.')
+    nThreads = _set_threads(nThreads, len(fromR))
+    return _wmatrix(np.ascontiguousarray(r, dtype=np.float32), fromR, fromC, srcR, srcC,
                     float(cellSize), float(maxDist), _margin(maxDist, cellSize),
                     srcMap, nThreads)
 
@@ -771,6 +789,37 @@ def _block_window(rows, cols, b, margin, shape):
             max(0, int(cols[b].min()) - margin), min(shape[1], int(cols[b].max()) + margin + 1))
 
 
+def lcc_radius(dThreshold, corrTolerance):
+    """Farthest a corridor cell can be from either end of its pair
+    (with a rounding margin); inf with no threshold."""
+    if dThreshold > 0:
+        return (dThreshold + corrTolerance + 0.001) * (1 + 1e-9)
+    return np.inf
+
+
+def lcc_block_need(W, V, nSources, chunk):
+    """
+    Bytes lcc_block() needs for a window of W cells with V valid cells,
+    nSources block sources and partner chunks of up to chunk sources:
+    the window node map (8 bytes a cell) and node arrays (20 bytes a
+    node), then 8 bytes a node for each block source, each partner in a
+    chunk and the pruning array.
+    """
+    return 8 * W + V * (20 + 8 * (nSources + chunk + (1 if chunk else 0)))
+
+
+def owned_pairs(blockOf, pairs):
+    """
+    Each pair's owner end, partner end, owner block (the earlier of its
+    ends' blocks) and whether the partner is in another block.
+    """
+    ba, bb = blockOf[pairs[:, 0]], blockOf[pairs[:, 1]]
+    swap = ba > bb
+    own = np.where(swap, pairs[:, 1], pairs[:, 0])
+    oth = np.where(swap, pairs[:, 0], pairs[:, 1])
+    return own, oth, np.minimum(ba, bb), ba != bb
+
+
 def plan_lcc_blocks(valid, rows, cols, pairs, margin, availBytes, cap=None):
     """
     Choose blocks for lcc_grid(): the largest block size (halving from
@@ -796,12 +845,7 @@ def plan_lcc_blocks(valid, rows, cols, pairs, margin, availBytes, cap=None):
         blockOf = np.full(n, -1, dtype=np.int64)
         for k, b in enumerate(blocks):
             blockOf[b] = k
-        ba, bb = blockOf[pairs[:, 0]], blockOf[pairs[:, 1]]
-        swap = ba > bb
-        own = np.where(swap, pairs[:, 1], pairs[:, 0])
-        oth = np.where(swap, pairs[:, 0], pairs[:, 1])
-        ownBlock = np.minimum(ba, bb)
-        cross = ba != bb
+        own, oth, ownBlock, cross = owned_pairs(blockOf, pairs)
         # Number of partner sources of each block
         if cross.any():
             pk = np.unique(np.stack([ownBlock[cross], oth[cross]], axis=1), axis=0)
@@ -814,17 +858,74 @@ def plan_lcc_blocks(valid, rows, cols, pairs, margin, availBytes, cap=None):
             r0, r1, c0, c1 = windows[k]
             W = (r1 - r0) * (c1 - c0)
             V = int(validCum[r1, c1] - validCum[r0, c1] - validCum[r1, c0] + validCum[r0, c0])
-            # Window node map (8 bytes a cell) and node arrays (20 bytes a
-            # node), then 8 bytes a node for each block source, each
-            # partner in a chunk and the pruning array
-            chunk = min(cap, nPartners[k])
-            need = max(need, 8 * W + V * (20 + 8 * (len(b) + chunk + (1 if chunk else 0))))
+            need = max(need, lcc_block_need(W, V, len(b), min(cap, nPartners[k])))
         if fixedCap or need <= availBytes or cap == 1:
             break
         cap = (cap + 1) // 2
     return dict(blocks=blocks, windows=windows, blockOf=blockOf, own=own, oth=oth,
                 ownBlock=ownBlock, cross=cross, nPartners=nPartners, cap=cap,
                 need=need)
+
+
+def lcc_block(win, srcRows, srcCols, b, own, oth, cross, blockOf, cap, cellSize, R,
+              corrTolerance, counts, nThreads=1):
+    """
+    Corridors of the pairs owned by one block, as lcc_grid() computes
+    them, added to counts.
+
+    win is the block's Window (its sources' bounding box plus R /
+    cellSize cells, clipped to the raster); srcRows, srcCols and counts
+    are in the coordinates of the array win was made from. b holds the
+    block's sources; own, oth and cross give each owned pair's owner (in
+    b), partner, and whether the partner is in another block; blockOf
+    orders the partners. Partner searches run cap at a time. Returns the
+    number of partner sources and of corridors.
+    """
+    margin1 = 1 + 1e-9
+    rowOf = np.full(len(srcRows), -1, dtype=np.int64)
+    rowOf[b] = np.arange(len(b))
+    Di = window_distances(win, win.nodes(srcRows[b], srcCols[b]), cellSize, R,
+                          nThreads=nThreads)
+    # Pairs with both ends in this block
+    sel = ~cross
+    nPairs = int(sel.sum())
+    _corridors(Di, Di, rowOf[own[sel]], rowOf[oth[sel]], corrTolerance, counts, win)
+    # Pairs with a partner in a later block, partners taken in chunks
+    sel = np.flatnonzero(cross)
+    nPart = 0
+    if len(sel):
+        partners = np.unique(oth[sel])
+        partners = partners[np.lexsort((partners, blockOf[partners]))]
+        pNode = win.nodes(srcRows[partners], srcCols[partners])
+        if np.any(pNode < 0):
+            raise RuntimeError('A partner source lies outside its block window.')
+        nodeOf = np.full(len(srcRows), -1, dtype=np.int64)
+        nodeOf[partners] = pNode
+        nPart = len(partners)
+        for s0 in range(0, nPart, cap):
+            chunk = partners[s0:s0 + cap]
+            cRow = np.full(len(srcRows), -1, dtype=np.int64)
+            cRow[chunk] = np.arange(len(chunk))
+            ps = sel[cRow[oth[sel]] >= 0]
+            pa, pb = rowOf[own[ps]], cRow[oth[ps]]
+            # Pair distance from the owner's search; the pair's lcp is
+            # at most this (it is the sum at the partner's own cell)
+            L = Di[pa, nodeOf[oth[ps]]]
+            Lmax = np.full(len(chunk), -np.inf)
+            np.maximum.at(Lmax, pb, L)
+            # A cell p on a shortest path from partner b to a corridor
+            # cell x of pair (a, b) has d_b(p) + d_a(p) <= d_a(x) + d_b(x)
+            # <= lcp + tolerance + 0.001, so b's search can skip cells
+            # with d_b + min_a d_a beyond that (with a rounding margin).
+            pBounds = (Lmax + corrTolerance + 0.001) * margin1
+            h = _row_min(Di, np.ascontiguousarray(np.unique(pa)))
+            Dj = window_distances(win, pNode[s0:s0 + cap], cellSize, R, h=h,
+                                  pBounds=pBounds, nThreads=nThreads)
+            del h
+            _corridors(Di, Dj, pa, pb, corrTolerance, counts, win)
+            nPairs += len(ps)
+            del Dj
+    return nPart, nPairs
 
 
 def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
@@ -878,11 +979,7 @@ def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
     if len(pairs) == 0:
         return counts
     r = np.ascontiguousarray(r, dtype=np.float32)
-    margin1 = 1 + 1e-9
-    if dThreshold > 0:
-        R = (dThreshold + corrTolerance + 0.001) * margin1
-    else:
-        R = np.inf
+    R = lcc_radius(dThreshold, corrTolerance)
     margin = _margin(R, cellSize)
     # Raster, counts and the pair bookkeeping
     fixed = r.nbytes + counts.nbytes + pairs.nbytes * 4 + 8 * (r.size + 1)
@@ -907,54 +1004,15 @@ def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
     for k, b in enumerate(blocks):
         tb = time.perf_counter()
         win = Window(r, *windows[k])
-        rowOf = np.full(len(srcRows), -1, dtype=np.int64)
-        rowOf[b] = np.arange(len(b))
-        Di = window_distances(win, win.nodes(srcRows[b], srcCols[b]), cellSize, R,
-                              nThreads=nThreads)
-        # Pairs with both ends in this block
-        sel = (ownBlock == k) & ~cross
-        nPairs = int(sel.sum())
-        _corridors(Di, Di, rowOf[own[sel]], rowOf[oth[sel]], corrTolerance, counts, win)
-        # Pairs with a partner in a later block, partners taken in chunks
-        sel = np.flatnonzero((ownBlock == k) & cross)
-        nPart = 0
-        if len(sel):
-            partners = np.unique(oth[sel])
-            partners = partners[np.lexsort((partners, plan['blockOf'][partners]))]
-            pNode = win.nodes(srcRows[partners], srcCols[partners])
-            if np.any(pNode < 0):
-                raise RuntimeError('A partner source lies outside its block window.')
-            nodeOf = np.full(len(srcRows), -1, dtype=np.int64)
-            nodeOf[partners] = pNode
-            nPart = len(partners)
-            for s0 in range(0, nPart, cap):
-                chunk = partners[s0:s0 + cap]
-                cRow = np.full(len(srcRows), -1, dtype=np.int64)
-                cRow[chunk] = np.arange(len(chunk))
-                ps = sel[cRow[oth[sel]] >= 0]
-                pa, pb = rowOf[own[ps]], cRow[oth[ps]]
-                # Pair distance from the owner's search; the pair's lcp is
-                # at most this (it is the sum at the partner's own cell)
-                L = Di[pa, nodeOf[oth[ps]]]
-                Lmax = np.full(len(chunk), -np.inf)
-                np.maximum.at(Lmax, pb, L)
-                # A cell p on a shortest path from partner b to a corridor
-                # cell x of pair (a, b) has d_b(p) + d_a(p) <= d_a(x) + d_b(x)
-                # <= lcp + tolerance + 0.001, so b's search can skip cells
-                # with d_b + min_a d_a beyond that (with a rounding margin).
-                pBounds = (Lmax + corrTolerance + 0.001) * margin1
-                h = _row_min(Di, np.ascontiguousarray(np.unique(pa)))
-                Dj = window_distances(win, pNode[s0:s0 + cap], cellSize, R, h=h,
-                                      pBounds=pBounds, nThreads=nThreads)
-                del h
-                _corridors(Di, Dj, pa, pb, corrTolerance, counts, win)
-                nPairs += len(ps)
-                del Dj
+        sk = ownBlock == k
+        nPart, nPairs = lcc_block(win, srcRows, srcCols, b, own[sk], oth[sk], cross[sk],
+                                  plan['blockOf'], cap, cellSize, R, corrTolerance,
+                                  counts, nThreads)
         if verbose:
             print(f'Block {k + 1}/{nBlocks}: {len(b)} sources, {nPart} partner sources, '
                   f'{nPairs:,} corridors, window {win.r1 - win.r0} x {win.c1 - win.c0}, '
                   f'{time.perf_counter() - tb:.1f} s', flush=True)
-        del Di, win
+        del win
     if verbose:
         print(f'Corridors took {time.perf_counter() - tic:.1f} s', flush=True)
     return counts

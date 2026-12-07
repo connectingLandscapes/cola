@@ -184,7 +184,8 @@ def test_crk_tasks_match_windowed():
                             for t in range(len(p['tasks'])):
                                 crk_hpc.main(['run', wd, '--task', str(t), '--threads', '2'])
                             for memGB in (8, 1e-6):
-                                tot = gt.sum_parts(wd, p, memGB=memGB, verbose=False)
+                                tot = gt.sum_parts(wd, p['shape'], len(p['blocks']),
+                                                   memGB=memGB, verbose=False)
                                 key = (seed, dCells, tForm, nTasks, extra, memGB, len(p['blocks']))
                                 np.testing.assert_array_equal(tot > 0, ref > 0, err_msg=str(key))
                                 np.testing.assert_allclose(tot, ref, rtol=RTOL, atol=0,
@@ -244,6 +245,203 @@ def test_crk_hpc_script_matches_crk():
         np.testing.assert_allclose(qb.value, qa.value, rtol=1e-6)
 
 
+import lcc_hpc
+
+
+def test_target_distances_on_block_window():
+    """Searches from some sources, run on a block window read from disk,
+    give the same distances as the full-raster source matrix."""
+    for r, cSize in ((low_raster(11), 10.0), (ones_raster(13), 10.0)):
+        rows, cols = pick_cells(r, 50, 2)
+        for dCells in (6, 20):
+            maxDist = dCells * cSize * 1.5
+            M = gd.cost_distance_matrix_window(r, rows, cols, cSize, maxDist=maxDist)
+            margin = gd._margin(maxDist, cSize)
+            for b in gd.kd_blocks(rows, cols, np.arange(len(rows)), 7):
+                r0, r1, c0, c1 = gd._block_window(rows, cols, b, margin, r.shape)
+                tgt = np.flatnonzero((rows >= r0) & (rows < r1) & (cols >= c0) & (cols < c1))
+                D = gd.target_distances_window(r[r0:r1, c0:c1], rows[b] - r0, cols[b] - c0,
+                                               rows[tgt] - r0, cols[tgt] - c0, cSize, maxDist, 3)
+                np.testing.assert_array_equal(D, M[np.ix_(b, tgt)])
+                # Targets outside the block window are out of reach
+                out = np.setdiff1d(np.arange(len(rows)), tgt)
+                assert np.isinf(M[np.ix_(b, out)]).all()
+
+
+def lcc_plan_args(tmp, xyf, rg, dist, radius, tol, nTasks, taskMem, threads=2):
+    return ['plan', '--points', xyf, '--resistance', rg, '--workdir', os.path.join(tmp, 'wd'),
+            '--out', os.path.join(tmp, 'hpc.tif'), '--dist', dist, '--radius', radius,
+            '--tolerance', tol, '--tasks', nTasks, '--task-mem', taskMem, '--threads', threads]
+
+
+def tight_lcc_mem(rows, cols, pairs, shape, cSize, dThr, tol, threads=2):
+    """A task memory limit 1.5 times what single-source blocks need in
+    either step, so blocks are split by memory."""
+    m1 = gd._margin(dThr if dThr > 0 else np.inf, cSize)
+    srcW = gt.source_window(m1, shape)
+    one = [gt.pair_need(rows, cols, [i], gd._block_window(rows, cols, [i], m1, shape), srcW,
+                        threads) for i in range(len(rows))]
+    m2 = gd._margin(gd.lcc_radius(dThr, tol), cSize)
+    pl = gt.plan_corridor_blocks(rows, cols, pairs, m2, shape, len(rows), np.inf)
+    return gt.OVERHEAD_GB + 1.5 * max(max(one), pl['need']) / 2**30
+
+
+def run_lcc_tasks(wd):
+    import json
+    with open(os.path.join(wd, 'plan.json')) as fh:
+        n = json.load(fh)['n_tasks']
+    for t in range(n):
+        lcc_hpc.main(['pairs', wd, '--task', str(t)])
+    lcc_hpc.main(['plan-corridors', wd])
+    for t in range(n):
+        lcc_hpc.main(['run', wd, '--task', str(t)])
+
+
+def test_lcc_tasks_match_lcc_grid():
+    """The pair and corridor tasks give exactly lcc.py's pairs and
+    lcc_grid()'s corridor counts, for blocks split by task count and by
+    memory (so that pairs cross blocks), with and without a threshold."""
+    old = gt.STRIP_BYTES
+    nCross = 0
+    cases = []
+    for r in (low_raster(11), ones_raster(13)):
+        rows, cols = pick_cells(r, 40, 7)
+        cases.append((r, rows, cols, (160.0, 500.0, 0)))
+    # Points in a line on resistance 1, exactly the threshold apart: pairs
+    # and corridors reach the window edges, where blocks meet
+    r = np.ones((30, 200), dtype='float32')
+    cols = np.arange(4, 200, 16)
+    cases.append((r, np.full(len(cols), 15), cols, (160.0,)))
+    cSize = 10.0
+    try:
+        for r, rows, cols, dThrs in cases:
+            for dThr in dThrs:
+                for tol in (0, int(3 * cSize)):
+                    M = gd.cost_distance_matrix_window(r, rows, cols, cSize,
+                                                       maxDist=dThr if dThr > 0 else np.inf)
+                    pairs = gd.lcc_pairs(M, dThr)
+                    if len(pairs) == 0:
+                        continue
+                    ref = gd.lcc_grid(r, rows, cols, pairs, cSize, dThr, tol, nThreads=2,
+                                      verbose=False)
+                    tight = tight_lcc_mem(rows, cols, pairs, r.shape, cSize, dThr, tol)
+                    for nTasks, taskMem in ((1, 8), (5, 8), (3, tight)):
+                        with tempfile.TemporaryDirectory() as tmp:
+                            rg, xyf = os.path.join(tmp, 'r.tif'), os.path.join(tmp, 'p.csv')
+                            write_tif(rg, r, cSize)
+                            write_points(xyf, rows, cols, cSize)
+                            gt.STRIP_BYTES = 4 * r.shape[1] * 7
+                            wd = os.path.join(tmp, 'wd')
+                            lcc_hpc.main([str(a) for a in lcc_plan_args(
+                                tmp, xyf, rg, dThr, 0, tol, nTasks, taskMem)])
+                            run_lcc_tasks(wd)
+                            key = (cSize, dThr, tol, nTasks, taskMem)
+                            np.testing.assert_array_equal(
+                                np.load(os.path.join(wd, 'pairs.npy')), pairs, err_msg=str(key))
+                            c = gt.read_plan(wd, 'lcc', lcc_hpc.CORRIDORS)
+                            if taskMem != 8:
+                                assert len(c['blocks']) > 1
+                            blockOf = np.full(len(rows), -1)
+                            for k, b in enumerate(c['blocks']):
+                                blockOf[b] = k
+                            nCross += int(gd.owned_pairs(blockOf, pairs)[3].sum())
+                            for memGB in (8, 1e-6):
+                                got = gt.sum_parts(wd, r.shape, len(c['blocks']), memGB=memGB,
+                                                   verbose=False, kind='corridors',
+                                                   dtype=np.int64)
+                                np.testing.assert_array_equal(got, ref, err_msg=str(key))
+                                del got
+                            gt.STRIP_BYTES = old
+        assert nCross > 0
+    finally:
+        gt.STRIP_BYTES = old
+
+
+def test_smoothing_in_strips():
+    """lcc.py's smoothing in row strips (when the raster does not fit the
+    memory budget) matches smoothing the whole raster, up to float32
+    rounding."""
+    from scipy.signal import convolve
+    old = gt.STRIP_BYTES
+    try:
+        rng = np.random.default_rng(4)
+        counts = rng.integers(0, 30, size=(83, 61)) * (rng.random((83, 61)) < 0.3)
+        for gRad in (0, 1, 2, 5):
+            full = (counts.astype('float32') if gRad == 0 else
+                    convolve(counts.astype('float32'), gt.gauss_kern(gRad)[0], mode='same'))
+            np.testing.assert_array_equal(gt.smoothed(counts, gRad, 8)(0, 83), full)
+            for rowsPer in (1, 4, 9):
+                gt.STRIP_BYTES = 12 * 61 * rowsPer
+                f = gt.smoothed(counts, gRad, 1e-9)
+                got = np.concatenate([f(r0, r1) for r0, r1 in gt._strips(83, 61, 12)])
+                # lcc.py's whole-raster convolve may use FFTs, with
+                # float32-level rounding (even small negatives for 0);
+                # small strips are convolved directly
+                np.testing.assert_allclose(got, full, rtol=0, atol=1e-6 * full.max())
+                gt.STRIP_BYTES = old
+    finally:
+        gt.STRIP_BYTES = old
+
+
+def test_lcc_hpc_script_matches_lcc():
+    """End to end: the merged, smoothed GeoTIFF equals lcc.py's; later
+    steps name the tasks still to run; reruns skip finished blocks."""
+    import subprocess
+    import rasterio as rio
+    r = ones_raster(13)
+    rows, cols = pick_cells(r, 30, 5)
+    # Extra points: off the grid, on nodata, and a duplicate
+    nd = np.argwhere(r == -9999)[0]
+    rows = np.concatenate([rows, [-2, nd[0], rows[0]]])
+    cols = np.concatenate([cols, [3, nd[1], cols[0]]])
+    script = os.path.join(PYDIR, 'lcc_hpc.py')
+
+    def call(args, env=None):
+        return subprocess.run([sys.executable, script] + [str(x) for x in args],
+                              capture_output=True, text=True, cwd=PYDIR, env=env)
+    with tempfile.TemporaryDirectory() as tmp:
+        rg, xyf = os.path.join(tmp, 'r.tif'), os.path.join(tmp, 'p.csv')
+        write_tif(rg, r)
+        write_points(xyf, rows, cols)
+        ref = os.path.join(tmp, 'ref.tif')
+        run_script('lcc.py', [xyf, rg, ref, 900, 2, 60, 2, 'None', 'grid'])
+        ok = (rows >= 0) & (cols >= 0)
+        sr, sc = np.unique(np.column_stack([rows[ok], cols[ok]]), axis=0).T
+        keep = r[sr, sc] != -9999
+        sr, sc = sr[keep], sc[keep]
+        M = gd.cost_distance_matrix_window(r, sr, sc, 30.0, maxDist=900)
+        taskMem = tight_lcc_mem(sr, sc, gd.lcc_pairs(M, 900), r.shape, 30.0, 900, 60)
+        run_script('lcc_hpc.py', lcc_plan_args(tmp, xyf, rg, 900, 2, 60, 4, taskMem))
+        wd = os.path.join(tmp, 'wd')
+        assert os.path.exists(os.path.join(wd, 'submit_slurm.sh'))
+        for t in range(1, 4):
+            run_script('lcc_hpc.py', ['pairs', wd, '--task', t])
+        res = call(['plan-corridors', wd])
+        assert res.returncode != 0 and 'rerun task(s) 0.' in res.stderr, res.stderr[-1000:]
+        res = call(['pairs', wd], env=dict(os.environ, SLURM_ARRAY_TASK_ID='0'))
+        assert res.returncode == 0, res.stderr[-1000:]
+        run_script('lcc_hpc.py', ['plan-corridors', wd])
+        c = gt.read_plan(wd, 'lcc', lcc_hpc.CORRIDORS)
+        assert len(c['blocks']) > 4
+        busy = [t for t in range(4) if c['tasks'][t]]
+        for t in busy[1:]:
+            run_script('lcc_hpc.py', ['run', wd, '--task', t])
+        res = call(['merge', wd])
+        assert res.returncode != 0 and f'rerun task(s) {busy[0]}.' in res.stderr, \
+            res.stderr[-1000:]
+        for _ in range(2):
+            res = call(['run', wd, '--task', busy[0]])
+            assert res.returncode == 0, res.stderr[-1000:]
+        assert ', 0 to do' in res.stdout
+        run_script('lcc_hpc.py', ['merge', wd])
+        out = os.path.join(tmp, 'hpc.tif')
+        a, b = read_tif(ref), read_tif(out)
+        assert a.max() > 0
+        np.testing.assert_array_equal(b, a)
+        with rio.open(ref) as s1, rio.open(out) as s2:
+            assert s1.profile == s2.profile
+
+
 if __name__ == '__main__':
     failed = 0
     for name, fn in list(globals().items()):
@@ -251,7 +449,7 @@ if __name__ == '__main__':
             try:
                 fn()
                 print('PASS', name)
-            except Exception as e:
+            except (Exception, SystemExit) as e:
                 failed += 1
                 import traceback
                 print('FAIL', name, '\n   ', traceback.format_exc()[-3000:])

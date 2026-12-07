@@ -55,8 +55,7 @@ def plan(a):
     blocks, wins, srcW = gt.plan_crk_blocks(rows, cols, margin, (H, W), a.tasks, avail)
     tasks = gt.assign_tasks([len(b) for b in blocks], a.tasks)
     p = dict(tool=TOOL, resistance=rg, resistance_stamp=gt._stamp(rg), src_nodata=srcNodata,
-             profile=dict(profile, crs=profile['crs'].to_wkt(),
-                          transform=list(profile['transform'])[:6]),
+             profile=gt.profile_for_plan(profile),
              shape=[H, W], cell_size=cSize, dist=a.dist, kernel=a.shape, tkv=a.tkv,
              kvol=a.kvol, task_mem=a.task_mem, rows=rows.tolist(), cols=cols.tolist(),
              blocks=[b.tolist() for b in blocks], windows=wins.tolist(), tasks=tasks)
@@ -97,14 +96,7 @@ srun {sys.executable} {me} run {wd} --threads {a.threads}
 def run(a):
     tic = time.perf_counter()
     p = gt.read_plan(a.workdir, TOOL)
-    task = a.task
-    if task is None:
-        env = os.environ.get('SLURM_ARRAY_TASK_ID')
-        if env is None:
-            raise Exception('Give --task, or run as a Slurm array job.')
-        task = int(env)
-    if not 0 <= task < len(p['tasks']):
-        raise Exception(f'Task {task} is out of range; the plan has {len(p["tasks"])} tasks.')
+    task = gt.task_index(a.task, len(p['tasks']))
     rows, cols = np.array(p['rows'], dtype=np.int64), np.array(p['cols'], dtype=np.int64)
     memGB = p['task_mem'] - gt.OVERHEAD_GB
     todo = [b for b in p['tasks'][task] if not os.path.exists(gt.part_path(a.workdir, b))]
@@ -126,21 +118,10 @@ def run(a):
 def merge(a):
     tic = time.perf_counter()
     p = gt.read_plan(a.workdir, TOOL)
-    miss, tasks = gt.missing_report(a.workdir, p)
-    if miss:
-        raise Exception(f'{len(miss)} block(s) not finished; rerun task(s) '
-                        f'{",".join(map(str, tasks))}.')
-    total = gt.sum_parts(a.workdir, p, memGB=a.mem)
-    profile = dict(p['profile'])
-    from rasterio.crs import CRS
-    from affine import Affine
-    profile['crs'] = CRS.from_wkt(profile['crs'])
-    profile['transform'] = Affine(*profile['transform'])
-    gt.write_surface(total, a.out, profile)
-    if isinstance(total, np.memmap):
-        fn = total.filename
-        del total
-        os.remove(fn)
+    gt.check_done(a.workdir, p['tasks'], len(p['blocks']))
+    total = gt.sum_parts(a.workdir, p['shape'], len(p['blocks']), memGB=a.mem)
+    gt.write_surface(total, a.out, gt.plan_profile(p))
+    gt.drop_sum(total)
     print(f'Merging took {time.perf_counter() - tic:.1f} s', flush=True)
 
 
