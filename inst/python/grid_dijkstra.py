@@ -706,6 +706,142 @@ def lcc_pairs(dmat, dThreshold):
     return np.argwhere(np.triu(ok, 1)).astype(np.int64)
 
 
+# Largest block-by-target distance array a pair search block may make
+# (if the block has more sources than threads)
+PAIR_MATRIX_BYTES = 2**28
+
+
+def source_window(margin, shape):
+    """Cells in one source's search window."""
+    if margin < 0:
+        return shape[0] * shape[1]
+    return min(shape[0], 2 * margin + 1) * min(shape[1], 2 * margin + 1)
+
+
+def pair_need(rows, cols, b, w, srcW, nThreads):
+    """
+    Memory for a block of pair searches (block_pairs()): the window
+    (4 bytes a cell) and target map (8), each thread's search (about 32
+    bytes a source window cell), and the distances from the block's
+    sources to the targets in the window (8 bytes each).
+    """
+    r0, r1, c0, c1 = w
+    nT = int(np.count_nonzero((rows >= r0) & (rows < r1) & (cols >= c0) & (cols < c1)))
+    return 12 * (r1 - r0) * (c1 - c0) + 32 * nThreads * srcW + 8 * len(b) * nT
+
+
+def split_blocks(rows, cols, idx, cap, margin, shape, availBytes, needOf):
+    """
+    Split sources idx into kd blocks of at most cap, then split blocks in
+    two until needOf(block, window) fits availBytes. Returns the blocks
+    (in kd order), their windows and needs; a single source that doesn't
+    fit is kept, so callers check the needs.
+    """
+    todo = kd_blocks(rows, cols, idx, cap)[::-1]
+    blocks, wins, needs = [], [], []
+    while todo:
+        b = todo.pop()
+        w = _block_window(rows, cols, b, margin, shape)
+        need = needOf(b, w)
+        if need > availBytes and len(b) > 1:
+            # Look at the halves next, keeping kd order
+            todo.extend(kd_blocks(rows, cols, b, -(-len(b) // 2))[::-1])
+            continue
+        blocks.append(b)
+        wins.append(w)
+        needs.append(need)
+    return blocks, np.array(wins, dtype=np.int64).reshape(-1, 4), np.array(needs, dtype=float)
+
+
+def block_pairs(win, r0, c0, rows, cols, b, cellSize, dThreshold, nThreads=1):
+    """
+    Pairs found by searching from block b's sources on win, a window of
+    the raster with top left cell (r0, c0) that holds each of their
+    search windows: (i, j), i < j, where j is in the window and
+    0 < d(i -> j) <= dThreshold (any finite distance if dThreshold <= 0),
+    as lcc_pairs() picks them. Returns the pairs (sorted, unique) and the
+    number of targets in the window.
+    """
+    rows = np.asarray(rows, dtype=np.int64)
+    cols = np.asarray(cols, dtype=np.int64)
+    b = np.asarray(b, dtype=np.int64)
+    h, w = win.shape
+    tgt = np.flatnonzero((rows >= r0) & (rows < r0 + h) & (cols >= c0) & (cols < c0 + w))
+    maxDist = dThreshold if dThreshold > 0 else np.inf
+    D = target_distances_window(win, rows[b] - r0, cols[b] - c0, rows[tgt] - r0,
+                                cols[tgt] - c0, cellSize, maxDist, nThreads)
+    if dThreshold > 0:
+        ok = (D > 0) & (D <= dThreshold)
+    else:
+        ok = (D > 0) & np.isfinite(D)
+    del D
+    ii, jj = np.nonzero(ok)
+    gi, gj = b[ii], tgt[jj]
+    pr = np.unique(np.column_stack([np.minimum(gi, gj), np.maximum(gi, gj)]), axis=0)
+    return pr.astype(np.int64).reshape(-1, 2), len(tgt)
+
+
+def lcc_pairs_window(r, srcRows, srcCols, cellSize, dThreshold, memGB=8, nThreads=1,
+                     verbose=True):
+    """
+    Source pairs for corridors, the same as
+    lcc_pairs(cost_distance_matrix_window(...), dThreshold), without the
+    sources x sources matrix.
+
+    Sources are searched in kd blocks of nearby sources. Each block reads
+    the window that holds its sources' search windows, and keeps
+    distances only to the sources inside it. Blocks are split until each
+    fits the memory left from memGB after the raster, and until its
+    distance array is at most PAIR_MATRIX_BYTES (unless it has no more
+    sources than threads). Returns an (n, 2) int64 array sorted by i, j.
+    The pairs themselves (16 bytes each, twice while they are combined)
+    are outside the budget.
+    """
+    tic = time.perf_counter()
+    rows = np.asarray(srcRows, dtype=np.int64)
+    cols = np.asarray(srcCols, dtype=np.int64)
+    n = len(rows)
+    if n == 0:
+        return np.zeros((0, 2), dtype=np.int64)
+    r = np.ascontiguousarray(r, dtype=np.float32)
+    shape = r.shape
+    margin = _margin(dThreshold if dThreshold > 0 else np.inf, cellSize)
+    srcW = source_window(margin, shape)
+    nThreads = max(1, int(nThreads))
+    fixed = r.nbytes + 64 * n
+    avail = memGB * 2**30 - fixed
+    if avail <= 0:
+        raise MemoryError(f'The raster alone needs {fixed / 2**30:.2f} GB, more than the '
+                          f'{memGB} GB budget.')
+
+    def needOf(b, w):
+        r0, r1, c0, c1 = w
+        nT = int(np.count_nonzero((rows >= r0) & (rows < r1) & (cols >= c0) & (cols < c1)))
+        if len(b) > nThreads and 8 * len(b) * nT > PAIR_MATRIX_BYTES:
+            return np.inf
+        return pair_need(rows, cols, b, w, srcW, nThreads)
+
+    blocks, wins, needs = split_blocks(rows, cols, np.arange(n), n, margin, shape, avail,
+                                       needOf)
+    if needs.max() > avail:
+        raise MemoryError(f'Even one source per pair search block needs '
+                          f'{(needs.max() + fixed) / 2**30:.2f} GB, more than the '
+                          f'{memGB} GB budget.')
+    if verbose:
+        maxW = int(((wins[:, 1] - wins[:, 0]) * (wins[:, 3] - wins[:, 2])).max())
+        print(f'Pair searches: {len(blocks)} block(s) of up to {max(map(len, blocks))} '
+              f'sources; largest window {maxW:,} cells', flush=True)
+    found = []
+    for b, (r0, r1, c0, c1) in zip(blocks, wins):
+        pr, _ = block_pairs(r[r0:r1, c0:c1], r0, c0, rows, cols, b, cellSize, dThreshold,
+                            nThreads)
+        found.append(pr)
+    pairs = np.unique(np.concatenate(found), axis=0).reshape(-1, 2).astype(np.int64)
+    if verbose:
+        print(f'Pair searches took {time.perf_counter() - tic:.1f} s', flush=True)
+    return pairs
+
+
 @njit(parallel=True, cache=True)
 def _row_min(D, rows):
     """Minimum over D[rows] for each column, without copying the rows."""

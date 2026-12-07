@@ -53,10 +53,6 @@ TOOL = 'lcc'
 CORRIDORS = 'corridors.json'
 
 
-def _max_dist(p):
-    return p['dist'] if p['dist'] > 0 else np.inf
-
-
 def plan(a):
     tic = time.perf_counter()
     rg = os.path.abspath(a.resistance)
@@ -129,27 +125,18 @@ def pairs(a):
     task = gt.task_index(a.task, len(p['tasks']))
     rows, cols = np.array(p['rows'], dtype=np.int64), np.array(p['cols'], dtype=np.int64)
     nThreads = a.threads or p['threads']
-    maxDist = _max_dist(p)
     todo = [b for b in p['tasks'][task]
             if not os.path.exists(gt.part_path(a.workdir, b, 'pairs'))]
     print(f'Task {task}: {len(p["tasks"][task])} pair block(s), {len(todo)} to do', flush=True)
     for b in todo:
         r0, r1, c0, c1 = p['windows'][b]
         idx = np.array(p['blocks'][b], dtype=np.int64)
-        tgt = np.flatnonzero((rows >= r0) & (rows < r1) & (cols >= c0) & (cols < c1))
         win = gt.read_window(p['resistance'], p['src_nodata'], r0, r1, c0, c1)
-        D = gd.target_distances_window(win, rows[idx] - r0, cols[idx] - c0, rows[tgt] - r0,
-                                       cols[tgt] - c0, p['cell_size'], maxDist, nThreads)
+        pr, nTgt = gd.block_pairs(win, r0, c0, rows, cols, idx, p['cell_size'], p['dist'],
+                                  nThreads)
         del win
-        if p['dist'] > 0:
-            ok = (D > 0) & (D <= p['dist'])
-        else:
-            ok = (D > 0) & np.isfinite(D)
-        ii, jj = np.nonzero(ok)
-        gi, gj = idx[ii], tgt[jj]
-        pr = np.unique(np.column_stack([np.minimum(gi, gj), np.maximum(gi, gj)]), axis=0)
-        gt._save_atomic(gt.part_path(a.workdir, b, 'pairs'), pairs=pr.astype(np.int64))
-        print(f'Pair block {b}: {len(idx)} source(s), {len(tgt)} target(s), {len(pr):,} pairs, '
+        gt._save_atomic(gt.part_path(a.workdir, b, 'pairs'), pairs=pr)
+        print(f'Pair block {b}: {len(idx)} source(s), {nTgt} target(s), {len(pr):,} pairs, '
               f'window {r1 - r0} x {c1 - c0}, {time.perf_counter() - tic:.1f} s', flush=True)
     print(f'Task {task} took {time.perf_counter() - tic:.1f} s', flush=True)
 

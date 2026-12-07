@@ -356,6 +356,52 @@ def test_lcc_pairs_match_source_target_pairs():
             assert np.array_equal(gd.lcc_pairs(M, dThr), reOrder)
 
 
+def test_lcc_pairs_window_matches_matrix():
+    """Pairs from blocks of sources equal the pairs from the full matrix,
+    with one block, blocks split by the distance array limit and blocks
+    split by memory."""
+    line = np.ones((30, 200), dtype='float32')
+    lineCols = np.arange(4, 200, 16)
+    cases = [(make_raster(c['seed'], integer=c['integer'], holes=c.get('holes', True)),
+              c['cSize'], *pick_cells(make_raster(c['seed'], integer=c['integer'],
+                                                  holes=c.get('holes', True)), 30, c['seed']))
+             for c in CASES]
+    cases.append((low_raster(11), 10.0, *pick_cells(low_raster(11), 60, 11)))
+    # Points exactly the threshold apart on resistance 1 (searches reach
+    # the window edge)
+    cases.append((line, 10.0, np.full(len(lineCols), 15), lineCols))
+    old = gd.PAIR_MATRIX_BYTES
+    try:
+        for r, cSize, rows, cols in cases:
+            M = gd.cost_distance_matrix_window(r, rows, cols, cSize)
+            fin = M[np.isfinite(M) & (M > 0)]
+            for dThr in (0, float(np.percentile(fin, 20)), 160.0):
+                want = gd.lcc_pairs(M, dThr)
+                maxDist = dThr if dThr > 0 else np.inf
+                margin = gd._margin(maxDist, cSize)
+                srcW = gd.source_window(margin, r.shape)
+                one = max(gd.pair_need(rows, cols, [i],
+                                       gd._block_window(rows, cols, [i], margin, r.shape),
+                                       srcW, 2) for i in range(len(rows)))
+                tight = (r.nbytes + 64 * len(rows) + 1.5 * one) / 2**30
+                for limit, memGB in ((old, 8), (8 * 3 * len(rows), 8), (old, tight)):
+                    gd.PAIR_MATRIX_BYTES = limit
+                    got = gd.lcc_pairs_window(r, rows, cols, cSize, dThr, memGB=memGB,
+                                              nThreads=2, verbose=False)
+                    assert np.array_equal(got, want), (cSize, dThr, limit, memGB)
+        # One source alone over the budget is an error
+        r, cSize, rows, cols = cases[-2]
+        try:
+            gd.lcc_pairs_window(r, rows, cols, cSize, 100.0,
+                                memGB=(r.nbytes + 64 * len(rows) + 1000) / 2**30, verbose=False)
+        except MemoryError as e:
+            assert 'one source' in str(e), e
+        else:
+            raise AssertionError('expected MemoryError')
+    finally:
+        gd.PAIR_MATRIX_BYTES = old
+
+
 def test_lcc_grid_matches_full_search():
     """Windowed corridors equal full-raster corridors exactly, for any
     block size (cap 1 puts every pair across blocks, so every partner

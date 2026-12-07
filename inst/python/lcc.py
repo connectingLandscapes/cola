@@ -226,14 +226,13 @@ def main() -> None:
 
     #%%
     if backend == 'grid':
-        # Distance between each pair of sources. Each search keeps only a
-        # window of dThreshold around its source.
-        maxDist = dThreshold if dThreshold > 0 else np.inf
-        ccMat = gd.cost_distance_matrix_window(r, srcRows, srcCols, cSize,
-                                               maxDist=maxDist, nThreads=nThreads)
-        # Pairs within the threshold, as the networkit branch picks them
-        reOrder = gd.lcc_pairs(ccMat, dThreshold)
-        del ccMat
+        # Pairs within the threshold, as the networkit branch picks them.
+        # Sources are searched in blocks of nearby sources, each search
+        # on a window of dThreshold around its source, keeping only
+        # distances to sources in the block's window (no sources x
+        # sources matrix).
+        reOrder = gd.lcc_pairs_window(r, srcRows, srcCols, cSize, dThreshold,
+                                      memGB=memGB, nThreads=nThreads)
         if len(reOrder) == 0:
             raise Exception('No source points are within the threshold distance. You may want to increase the distance threshold.')
         print("Calculating " + str(len(reOrder)) + " corridors", flush=True)

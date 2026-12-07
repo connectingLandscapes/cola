@@ -159,11 +159,8 @@ def assign_tasks(costs, nTasks, keepEmpty=False):
     return [sorted(t) for t in tasks if t or keepEmpty]
 
 
-def source_window(margin, shape):
-    """Cells in one source's search window."""
-    if margin < 0:
-        return shape[0] * shape[1]
-    return min(shape[0], 2 * margin + 1) * min(shape[1], 2 * margin + 1)
+source_window = gd.source_window
+pair_need = gd.pair_need
 
 
 def plan_crk_blocks(rows, cols, margin, shape, nTasks, availBytes):
@@ -176,18 +173,6 @@ def plan_crk_blocks(rows, cols, margin, shape, nTasks, availBytes):
     blocks, wins = plan_blocks(rows, cols, margin, shape, nTasks, availBytes,
                                lambda b, w: window_need((w[1] - w[0]) * (w[3] - w[2]), srcW))
     return blocks, wins, srcW
-
-
-def pair_need(rows, cols, b, w, srcW, nThreads):
-    """
-    Memory for a block of pair searches (target_distances_window()): the
-    window (4 bytes a cell) and target map (8), each thread's search
-    (about 32 bytes a source window cell), and the distances from the
-    block's sources to the targets in the window (8 bytes each).
-    """
-    r0, r1, c0, c1 = w
-    nT = int(np.count_nonzero((rows >= r0) & (rows < r1) & (cols >= c0) & (cols < c1)))
-    return 12 * (r1 - r0) * (c1 - c0) + 32 * nThreads * srcW + 8 * len(b) * nT
 
 
 def plan_pair_blocks(rows, cols, margin, shape, nTasks, nThreads, availBytes):
@@ -203,22 +188,12 @@ def plan_blocks(rows, cols, margin, shape, nTasks, availBytes, needOf):
     in two until needOf(block, window) fits availBytes."""
     n = len(rows)
     cap = max(1, -(-n // max(1, nTasks)))
-    todo = gd.kd_blocks(rows, cols, np.arange(n), cap)[::-1]
-    blocks, wins = [], []
-    while todo:
-        b = todo.pop()
-        w = gd._block_window(rows, cols, b, margin, shape)
-        need = needOf(b, w)
-        if need > availBytes:
-            if len(b) == 1:
-                raise MemoryError(f'One source needs about {need / 2**30 + OVERHEAD_GB:.2f} GB '
-                                  f'per task, more than the task memory limit.')
-            # Split in two and look at the halves next, keeping kd order
-            todo.extend(gd.kd_blocks(rows, cols, b, -(-len(b) // 2))[::-1])
-            continue
-        blocks.append(b)
-        wins.append(w)
-    return blocks, np.array(wins, dtype=np.int64)
+    blocks, wins, needs = gd.split_blocks(rows, cols, np.arange(n), cap, margin, shape,
+                                          availBytes, needOf)
+    if needs.max() > availBytes:
+        raise MemoryError(f'One source needs about {needs.max() / 2**30 + OVERHEAD_GB:.2f} GB '
+                          f'per task, more than the task memory limit.')
+    return blocks, wins
 
 
 def corridor_need(W, nSources, chunk, nAll, nPairs):
