@@ -16,6 +16,13 @@ prio_py(
   outtif,
   threshold = 0.5,
   tolerance = 1000,
+  maxdist = NULL,
+  shape = "linear",
+  patch_attr = "area",
+  min_prob = 1e-6,
+  threads = 1,
+  min_area = 0,
+  link_dist = NULL,
   py = Sys.getenv("COLA_PYTHON_PATH"),
   pyscript = system.file(package = "cola", "python/prioritize_core_conn.py"),
   dry_run = FALSE,
@@ -45,6 +52,20 @@ prio_py(
 \item{threshold}{Decimal. Numeric value between zero and one (0 - 1) to convert continuous kernels into discrete patches.}
 
 \item{tolerance}{Numeric. This is the distance beyond the least-cost path that an animal might traverse when moving between source points. Larger values result in wider corridors.}
+
+\item{maxdist}{Numeric. Kernel distance threshold (cost units) used for the resistant kernels. When given, patches and corridors are ranked by their network importance (dPC): the percent loss in the probability of connectivity when the patch or corridor is removed. Default NULL (no dPC columns).}
+
+\item{shape}{Character. Kernel shape used for the resistant kernels: linear, inverse, inversesquare or gaussian. A corridor's probability is this kernel at the corridor's least cost. Default linear.}
+
+\item{patch_attr}{Character. Patch weight for dPC: area (map units squared) or crk (sum of kernel values). Default area.}
+
+\item{min_prob}{Numeric. Smallest path probability between patches that dPC counts. Default 1e-6, which changes dPC values negligibly and keeps networks with thousands of patches fast. 0 is exact but slows down above a few thousand patches.}
+
+\item{threads}{Numeric. Number of threads for the dPC step. Default 1.}
+
+\item{link_dist}{Numeric. Cost distance at which corridor probabilities reach the kernel's cutoff, for the dPC step. A corridor between patches can chain several point-to-point corridors, so its cost from patch edge to patch edge can exceed maxdist and get probability 0. Default NULL uses maxdist.}
+
+\item{min_area}{Numeric. Minimum patch area in map units squared (e.g. 1e7 for 10 km2 with a metre-based CRS). Smaller patches are dropped and their cells treated as non-patch cells. Default 0 keeps every patch.}
 
 \item{py}{Python executable location. Default is `Sys.getenv("COLA_PYTHON_PATH")`}
 

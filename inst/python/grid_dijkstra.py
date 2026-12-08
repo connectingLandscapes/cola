@@ -156,13 +156,35 @@ def _search(src, nodeMap, nodeRows, nodeCols, halfRes, cellSize, maxDist,
     If pBound is finite, nodes with distance + h > pBound are not
     entered (pruning; h has one value per node).
     """
+    seeds = np.empty(1, dtype=np.int64)
+    seeds[0] = src
+    return _search_seeds(seeds, nodeMap, nodeRows, nodeCols, halfRes, cellSize, maxDist,
+                         isTarget, nTargets, dist, heapK, heapV, touched, h, pBound)
+
+
+@njit(cache=True)
+def _search_seeds(seeds, nodeMap, nodeRows, nodeCols, halfRes, cellSize, maxDist,
+                  isTarget, nTargets, dist, heapK, heapV, touched, h, pBound):
+    """
+    Dijkstra from all the (unique) nodes in seeds at once, each at
+    distance 0, so each node gets its distance to the nearest seed.
+    Otherwise as _search().
+    """
     nRows, nCols = nodeMap.shape
     prune = pBound < np.inf
-    dist[src] = 0.0
-    touched[0] = src
-    nTouched = 1
+    nTouched = 0
+    size = 0
+    for s in seeds:
+        dist[s] = 0.0
+        if nTouched == touched.shape[0]:
+            touched = _grow_int(touched)
+        touched[nTouched] = s
+        nTouched += 1
+        if size == heapK.shape[0]:
+            heapK = _grow_float(heapK)
+            heapV = _grow_int(heapV)
+        size = _heap_push(heapK, heapV, size, 0.0, s)
     nFound = 0
-    size = _heap_push(heapK, heapV, 0, 0.0, src)
     while size > 0:
         d, u, size = _heap_pop(heapK, heapV, size)
         if d > dist[u]:
@@ -315,6 +337,61 @@ def cost_distance_grid(r, nodeMap, sources, cellSize, maxDist=np.inf, nThreads=1
     nThreads = _set_threads(nThreads, len(sources))
     return _dist(nodeMap, nodeRows, nodeCols, halfRes, float(cellSize),
                  float(maxDist), sources, nThreads)
+
+
+class SeedSearch:
+    """
+    Repeated searches on one grid from groups of cells (seeds), each
+    giving every node its cost distance to the nearest seed: the same
+    as the minimum over the seeds of cost_distance_grid(), with one
+    search. Work arrays are kept between searches.
+    """
+
+    def __init__(self, r, cellSize):
+        r = np.ascontiguousarray(r, dtype=np.float32)
+        self.nodeMap, self.nodeids = grid_nodes(r)
+        self.nodeRows, self.nodeCols, self.halfRes = _node_arrays(r, self.nodeMap)
+        self.cellSize = float(cellSize)
+        n = self.halfRes.shape[0]
+        self.dist = np.full(n, np.inf)
+        self.isTarget = np.zeros(n, dtype=np.bool_)
+        self.heapK = np.empty(1024, dtype=np.float64)
+        self.heapV = np.empty(1024, dtype=np.int64)
+        self.touched = np.empty(1024, dtype=np.int64)
+        self._noH = np.zeros(1)
+
+    def nodes(self, rows, cols):
+        """Node ids of the valid cells among rows, cols (others dropped)."""
+        n = self.nodeMap[rows, cols]
+        return np.ascontiguousarray(n[n >= 0], dtype=np.int64)
+
+    def _run(self, seeds, maxDist, nTargets):
+        nT, self.heapK, self.heapV, self.touched = _search_seeds(
+            np.ascontiguousarray(seeds, dtype=np.int64), self.nodeMap, self.nodeRows,
+            self.nodeCols, self.halfRes, self.cellSize, float(maxDist), self.isTarget,
+            nTargets, self.dist, self.heapK, self.heapV, self.touched, self._noH, np.inf)
+        nodes = self.touched[:nT].copy()
+        d = self.dist[nodes]
+        self.dist[nodes] = np.inf
+        return nodes, d
+
+    def distances(self, seeds, maxDist=np.inf):
+        """Nodes within maxDist (inclusive) of the nearest seed, and
+        their distances."""
+        return self._run(seeds, maxDist, 0)
+
+    def nearest(self, seeds, targets):
+        """Least cost distance from the seeds to the nearest target
+        (inf if none is reachable). Stops when the first target is
+        settled."""
+        targets = np.asarray(targets, dtype=np.int64)
+        self.isTarget[targets] = True
+        try:
+            nodes, d = self._run(seeds, np.inf, 1)
+        finally:
+            self.isTarget[targets] = False
+        reached = np.isin(nodes, targets)
+        return float(d[reached].min()) if reached.any() else np.inf
 
 
 #%%
