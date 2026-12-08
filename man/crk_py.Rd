@@ -14,6 +14,8 @@ crk_py(
   volume,
   ncores = as.numeric(Sys.getenv("COLA_NCORES")),
   crs = "None",
+  backend = "grid",
+  mem_gb = 8,
   py = Sys.getenv("COLA_PYTHON_PATH"),
   pyscript = system.file(package = "cola", "python/crk.py"),
   dry_run = FALSE,
@@ -44,6 +46,10 @@ determined by the equation `kVol X 3/(pi X dThreshold^2)` where kVol is the kern
 \item{ncores}{Numeric. Number of cores. Number of CPU cores to run the analysis}
 
 \item{crs}{String. Projection string. String. Projection information in the case the input raster 'intif' has no spatial projection. Provide it as EPSG or ESRI string e.g. "ESRI:102028". Default value is ‘None’.}
+
+\item{backend}{String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.}
+
+\item{mem_gb}{Numeric. Memory budget in GB for the 'grid' backend (default 8). Each source point is searched only on a window of the raster around it, and points are run in groups sized to fit this budget. Smaller values use less memory but may take longer.}
 
 \item{py}{Python executable location. Default is obtained from `Sys.getenv("COLA_PYTHON_PATH")`}
 

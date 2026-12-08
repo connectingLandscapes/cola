@@ -13,6 +13,7 @@ cdmat_py(
   maxdist,
   ncores = Sys.getenv("COLA_NCORES"),
   crs = "None",
+  backend = "grid",
   dry_run = FALSE,
   show_cml = TRUE,
   show_result = TRUE
@@ -34,6 +35,8 @@ cdmat_py(
 \item{ncores}{Numeric. Number of cores. Number of CPU cores to run the analysis}
 
 \item{crs}{String. Projection string. String. Projection information in the case the input raster 'intif' has no spatial projection. Provide it as EPSG or ESRI string e.g. "ESRI:102028". Default value is ‘None’.}
+
+\item{backend}{String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.}
 
 \item{dry_run}{Logical. Only create the command line and not run it. Default FALSE}
 
