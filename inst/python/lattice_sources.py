@@ -110,6 +110,64 @@ def typical_resistance(res, w):
     return float(rv[o][np.searchsorted(cum, 0.5 * cum[-1])])
 
 
+def strip_rows(shape, cells=2**24):
+    """Row strips (r0, r1) of about cells cells each, for scanning a raster."""
+    H, W = shape
+    step = max(1, cells // max(1, W))
+    return [(r0, min(H, r0 + step)) for r0 in range(0, H, step)]
+
+
+def sample_habitat_cells(getW, shape, n, seed=0):
+    """
+    Up to n distinct cells drawn with probability proportional to their
+    habitat weight, from a fixed seed. getW(r0, r1) gives weight rows
+    r0:r1, so the raster is scanned in strips and need not fit in
+    memory; the cells do not depend on how the weights are stored.
+    Returns rows and columns, in draw order.
+    """
+    H, W = shape
+    strips = strip_rows(shape)
+    sums = np.array([getW(a, b).sum() for a, b in strips], dtype=np.float64)
+    cum = np.concatenate([[0.0], np.cumsum(sums)])
+    if cum[-1] <= 0:
+        raise ValueError('No cells with habitat value above 0 on the resistance grid.')
+    # Draws with replacement; the first n distinct cells are kept
+    u = np.random.default_rng(seed).random(4 * n) * cum[-1]
+    k = np.clip(np.searchsorted(cum, u, side='right') - 1, 0, len(strips) - 1)
+    cells = np.empty(len(u), dtype=np.int64)
+    for t in np.unique(k):
+        m = k == t
+        a, b = strips[t]
+        cw = np.cumsum(getW(a, b).ravel())
+        idx = np.minimum(np.searchsorted(cw, u[m] - cum[t], side='right'), cw.size - 1)
+        cells[m] = a * W + idx
+    _, first = np.unique(cells, return_index=True)
+    cells = cells[np.sort(first)[:n]]
+    return cells // W, cells % W
+
+
+def reach_from_cells(rows, cols, readR, shape, cellSize, dThreshold):
+    """
+    Real reach in map units from searches out of the given cells: the
+    radius of the circle with the same area as the cells within
+    dThreshold, median over the cells. readR(r0, r1, c0, c1) gives that
+    window of the resistance grid (preprocessed); each search runs on a
+    window of dThreshold around its cell, which holds every cell it can
+    reach.
+    """
+    import grid_dijkstra as gd
+    m = gd._margin(dThreshold, cellSize)
+    radii = []
+    for r, c in zip(rows, cols):
+        r, c = int(r), int(c)
+        r0, r1 = max(0, r - m), min(shape[0], r + m + 1)
+        c0, c1 = max(0, c - m), min(shape[1], c + m + 1)
+        k = gd.crk_windowed(readR(r0, r1, c0, c1), np.array([r - r0]), np.array([c - c0]),
+                            cellSize, dThreshold, 'linear', verbose=False)
+        radii.append(np.sqrt(np.count_nonzero(k > 0) / np.pi))
+    return float(np.median(radii)) * cellSize
+
+
 def measured_reach(r, w, cellSize, dThreshold, nSample=50, seed=0):
     """
     Real reach in map units: for a sample of habitat cells (drawn with
@@ -117,17 +175,9 @@ def measured_reach(r, w, cellSize, dThreshold, nSample=50, seed=0):
     circle with the same area as the cells within dThreshold, median over
     the sample.
     """
-    import grid_dijkstra as gd
-    p = w.ravel() / w.sum()
-    n = min(nSample, int(np.count_nonzero(p)))
-    cells = np.random.default_rng(seed).choice(w.size, n, replace=False, p=p)
-    rows, cols = np.divmod(cells, w.shape[1])
-    radii = []
-    for i in range(n):
-        k = gd.crk_windowed(r, rows[i:i + 1], cols[i:i + 1], cellSize, dThreshold,
-                            'linear', verbose=False)
-        radii.append(np.sqrt(np.count_nonzero(k > 0) / np.pi))
-    return float(np.median(radii)) * cellSize
+    rows, cols = sample_habitat_cells(lambda a, b: w[a:b], w.shape, nSample, seed)
+    return reach_from_cells(rows, cols, lambda r0, r1, c0, c1: r[r0:r1, c0:c1], r.shape,
+                            cellSize, dThreshold)
 
 
 def suggest_spacing(reach, cellSize, fraction):
@@ -147,6 +197,46 @@ def parse_spacing(spacing, reach, cellSize, fraction):
     if s < 1:
         raise ValueError('Lattice spacing should be at least 1 cell.')
     return s, suggested
+
+
+def lattice_cells(getW, shape, s, origins):
+    """
+    Lattice sources for several origins, scanning the weights in strips
+    (getW(r0, r1) gives weight rows r0:r1). Returns a list of (rows,
+    cols, weights), one per origin, each as lattice() gives it, and the
+    number of cells with weight above 0 and their total weight.
+    """
+    out = [([], [], []) for _ in origins]
+    nValid, wTotal = 0, 0.0
+    for a, b in strip_rows(shape):
+        wb = getW(a, b)
+        nValid += int(np.count_nonzero(wb > 0))
+        wTotal += float(wb.sum())
+        for k, (r0, c0) in enumerate(origins):
+            first = a + (r0 - a) % s
+            if first >= b:
+                continue
+            rr = np.arange(first, b, s, dtype=np.int64)
+            cc = np.arange(c0, shape[1], s, dtype=np.int64)
+            rows = np.repeat(rr, len(cc))
+            cols = np.tile(cc, len(rr))
+            ws = wb[rows - a, cols]
+            keep = ws > 0
+            out[k][0].append(rows[keep])
+            out[k][1].append(cols[keep])
+            out[k][2].append(ws[keep])
+
+    def cat(x, dt):
+        return np.concatenate(x).astype(dt) if x else np.zeros(0, dtype=dt)
+    res = [(cat(r, np.int64), cat(c, np.int64), cat(w, np.float64)) for r, c, w in out]
+    return res, nValid, wTotal
+
+
+def run_origins(s, nRuns, seed):
+    """Origins (a, b) of the two lattices of each of nRuns averaged lcc
+    runs, as lcc_lattice() draws them from seed."""
+    rng = np.random.default_rng(seed)
+    return [_origins(s, rng) for _ in range(nRuns)]
 
 
 def lattice(w, s, r0=None, c0=None):
@@ -170,17 +260,26 @@ def lattice(w, s, r0=None, c0=None):
 
 def report(kind, nPoints, w, rTyp, dThreshold, reach, s, suggested, cellSize, fraction):
     """Pre-run report."""
-    nValid = int(np.count_nonzero(w > 0))
+    report_stats(kind, nPoints, int(np.count_nonzero(w > 0)), float(w.sum()), rTyp, dThreshold,
+                 reach, s, suggested, cellSize, fraction)
+
+
+def report_stats(kind, nPoints, nValid, wTotal, rTyp, dThreshold, reach, s, suggested,
+                 cellSize, fraction):
+    """Pre-run report from the number of habitat cells and their total
+    weight; rTyp may be None (not computed)."""
     print(f'Lattice sources ({kind}): {nPoints:,} points modelled; {nValid:,} habitat '
-          f'cells, habitat total {w.sum():,.1f}', flush=True)
+          f'cells, habitat total {wTotal:,.1f}', flush=True)
+    extra = '' if rTyp is None else (
+        f' (threshold / habitat-weighted median resistance {rTyp:g} would give '
+        f'{dThreshold / rTyp / cellSize:,.1f} cells)')
     print(f'Real reach {reach:,.0f} map units ({reach / cellSize:,.1f} cells) measured '
-          f'from sample searches (threshold / habitat-weighted median resistance '
-          f'{rTyp:g} would give {dThreshold / rTyp / cellSize:,.1f} cells)', flush=True)
+          f'from sample searches{extra}', flush=True)
     print(f'Suggested spacing {suggested} cells ({fraction} x real reach); using {s} '
           f'cells, about {nValid // (s * s):,} sources per lattice', flush=True)
-    if nPoints > w.sum():
+    if nPoints > wTotal:
         print(f'Warning: {nPoints:,} points is more than the habitat total '
-              f'{w.sum():,.1f}; the point sampler could not place that many.', flush=True)
+              f'{wTotal:,.1f}; the point sampler could not place that many.', flush=True)
     if s > suggested:
         print('Warning: the spacing is coarser than suggested, so the lattice may '
               'not match the average of random-point runs closely.', flush=True)

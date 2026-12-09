@@ -337,7 +337,7 @@ def test_lcc_tasks_match_lcc_grid():
                             run_lcc_tasks(wd)
                             key = (cSize, dThr, tol, nTasks, taskMem)
                             np.testing.assert_array_equal(
-                                np.load(os.path.join(wd, 'pairs.npy')), pairs, err_msg=str(key))
+                                np.load(lcc_hpc._pairs_path(wd, 0)), pairs, err_msg=str(key))
                             c = gt.read_plan(wd, 'lcc', lcc_hpc.CORRIDORS)
                             if taskMem != 8:
                                 assert len(c['blocks']) > 1
@@ -440,6 +440,107 @@ def test_lcc_hpc_script_matches_lcc():
         np.testing.assert_array_equal(b, a)
         with rio.open(ref) as s1, rio.open(out) as s2:
             assert s1.profile == s2.profile
+
+
+def habitat_raster(r, seed):
+    """Suitability 0-100 on r's grid, with some no data cells."""
+    rng = np.random.default_rng(seed)
+    h = rng.uniform(0, 100, size=r.shape).astype('float32')
+    h[rng.random(r.shape) < 0.05] = -9999
+    return h
+
+
+def hpc_pipeline(script, wd, steps):
+    """Run every task of each step, then the steps without tasks."""
+    import json
+    for step in steps:
+        if step in ('run', 'pairs'):
+            with open(os.path.join(wd, 'plan.json')) as fh:
+                p = json.load(fh)
+            n = p.get('n_tasks', len(p['tasks']))
+            for t in range(n):
+                run_script(script, [step, wd, '--task', t])
+        else:
+            run_script(script, [step, wd] if isinstance(step, str) else [step[0], wd] + step[1:])
+
+
+def test_crk_hpc_lattice_matches_crk():
+    """Lattice mode: crk_hpc.py gives crk.py's lattice surface (same
+    measured reach, spacing, weights and scale), split over blocks."""
+    import subprocess
+    r = low_raster(12)
+    h = habitat_raster(r, 4)
+    with tempfile.TemporaryDirectory() as tmp:
+        rg, hab = os.path.join(tmp, 'r.tif'), os.path.join(tmp, 'h.tif')
+        write_tif(rg, r)
+        write_tif(hab, h)
+        ref = os.path.join(tmp, 'ref.tif')
+        res = subprocess.run([sys.executable, os.path.join(PYDIR, 'crk.py'), hab, rg, ref,
+                              '600', 'linear', 'no', '1', '2', 'None', 'grid', '8', 'lattice',
+                              '20', '100', 'Yes', '50', 'auto'],
+                             capture_output=True, text=True, cwd=PYDIR)
+        assert res.returncode == 0, res.stderr[-2000:]
+        wd = os.path.join(tmp, 'wd')
+        m = gd._margin(600, 30.0)
+        taskMem = gt.OVERHEAD_GB + gt.window_need(3 * (2 * m + 1)**2, (2 * m + 1)**2) / 2**30
+        plan = subprocess.run([sys.executable, os.path.join(PYDIR, 'crk_hpc.py'), 'plan',
+                               '--habitat', hab, '--smin', '20', '--smax', '100', '--npoints',
+                               '50', '--resistance', rg, '--workdir', wd, '--dist', '600',
+                               '--tasks', '4', '--task-mem', str(taskMem), '--threads', '2'],
+                              capture_output=True, text=True, cwd=PYDIR)
+        assert plan.returncode == 0, plan.stderr[-2000:]
+        spacing = [l for l in res.stdout.splitlines() if l.startswith('Suggested spacing')]
+        assert spacing and spacing[0] in plan.stdout, (spacing, plan.stdout)
+        assert len(gt.read_plan(wd, 'crk')['blocks']) > 1
+        out = os.path.join(tmp, 'hpc.tif')
+        hpc_pipeline('crk_hpc.py', wd, ['run', ['merge', '--out', out]])
+        a, b = read_tif(ref), read_tif(out)
+        assert a.max() > 0
+        np.testing.assert_allclose(b, a, rtol=1e-5, atol=1e-6 * a.max())
+
+
+def test_lcc_hpc_lattice_matches_lcc():
+    """Lattice mode: lcc_hpc.py's averaged two-lattice runs (and a single
+    lattice) give lcc.py's surface for the same seed and number of runs,
+    and merge reports the change from half the runs to all."""
+    import subprocess
+    r = ones_raster(13)
+    h = habitat_raster(r, 5)
+    with tempfile.TemporaryDirectory() as tmp:
+        rg, hab = os.path.join(tmp, 'r.tif'), os.path.join(tmp, 'h.tif')
+        write_tif(rg, r)
+        write_tif(hab, h)
+        for runs, spacing in ((4, '4'), (1, '3')):
+            ref = os.path.join(tmp, f'ref{runs}.tif')
+            res = subprocess.run([sys.executable, os.path.join(PYDIR, 'lcc.py'), hab, rg, ref,
+                                  '600', '2', '60', '2', 'None', 'grid', '8', 'lattice', '20',
+                                  '100', 'Yes', '40', spacing, '0', str(runs), '3'],
+                                 capture_output=True, text=True, cwd=PYDIR)
+            assert res.returncode == 0, res.stderr[-2000:]
+            wd = os.path.join(tmp, f'wd{runs}')
+            out = os.path.join(tmp, f'hpc{runs}.tif')
+            run_script('lcc_hpc.py', ['plan', '--habitat', hab, '--smin', 20, '--smax', 100,
+                                      '--npoints', 40, '--spacing', spacing, '--runs', runs,
+                                      '--seed', 3, '--resistance', rg, '--workdir', wd,
+                                      '--out', out, '--dist', 600, '--radius', 2,
+                                      '--tolerance', 60, '--tasks', 3, '--threads', 2])
+            p = gt.read_plan(wd, 'lcc')
+            assert len(p['runs']) == runs and len(p['blocks']) >= runs
+            hpc_pipeline('lcc_hpc.py', wd, ['pairs', 'plan-corridors', 'run'])
+            merged = subprocess.run([sys.executable, os.path.join(PYDIR, 'lcc_hpc.py'), 'merge',
+                                     wd], capture_output=True, text=True, cwd=PYDIR)
+            assert merged.returncode == 0, merged.stderr[-2000:]
+            if runs > 1:
+                # lcc.py's last change (2 to 4 runs) and the merge report agree
+                d1 = [l for l in res.stdout.splitlines() if 'change from 2 to 4 runs' in l]
+                d2 = [l for l in merged.stdout.splitlines() if 'Change from 2 to 4' in l]
+                assert d1 and d2
+                v1 = float(d1[0].split(':')[1].split('%')[0])
+                v2 = float(d2[0].split(':')[1].split('%')[0])
+                assert abs(v1 - v2) < 0.02, (d1, d2)
+            a, b = read_tif(ref), read_tif(out)
+            assert a.max() > 0
+            np.testing.assert_allclose(b, a, rtol=1e-5, atol=1e-6 * a.max())
 
 
 if __name__ == '__main__':
