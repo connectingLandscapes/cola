@@ -1071,6 +1071,14 @@ cdmat_py <- function(
 #' @param py Python executable location. Default is obtained from `Sys.getenv("COLA_PYTHON_PATH")`
 #' @param backend String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.
 #' @param mem_gb Numeric. Memory budget in GB for the 'grid' backend (default 8). Corridors are built in blocks of nearby source points, each on a window of the raster, sized to fit this budget. Smaller values use less memory but may take longer. Results do not depend on it.
+#' @param source_mode String. 'points' (default) reads source points from `inshp`. 'lattice' reads a habitat raster from `inshp` instead (same grid as `intif`) and puts sources on a lattice weighted by habitat, scaled to the expected output of a run with `npoints` random points from `points_py()` with the same `smin`, `smax` and `issuit`. One deterministic run replaces averaging many random draws. Needs backend 'grid'.
+#' @param smin,smax Numeric. Lattice mode: habitat value range, as for `points_py()`. Cells outside it get no sources.
+#' @param issuit String. Lattice mode: 'Yes' if `inshp` is suitability, 'No' if it is resistance, as for `points_py()`.
+#' @param npoints Numeric. Lattice mode: the number of random points the output is scaled to.
+#' @param spacing Lattice mode: spacing in cells, or 'auto' (default) for 0.3 x the real reach when averaging lattice runs (0.1 x for a single lattice). The real reach is how far `maxdist` gets an animal on the ground, measured from searches out of a sample of habitat cells; it is printed before the run.
+#' @param target_error Numeric. Lattice mode: runs, each pairing the sources of two lattices with random origins, are averaged until the mean changes by less than this (median relative change per cell) when the number of runs doubles. That change estimates the remaining error of the average. Default 0.05.
+#' @param max_shifts Numeric. Lattice mode: most lattice runs to average (default 32). 1 runs a single lattice.
+#' @param seed Numeric. Lattice mode: seed for the lattice origins. Default NULL (different each run).
 #' @param pyscript Python script location. Default is obtained from `system.file(package = 'cola', 'python/lcc.py')`
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
 #' @param show_result Logical. Print the command line result? Default TRUE
@@ -1095,6 +1103,9 @@ lcc_py <- function(
     maxdist, smooth, tolerance,
     ncores = as.numeric(Sys.getenv('COLA_NCORES')), crs = 'None',
     backend = 'grid', mem_gb = 8,
+    source_mode = 'points', smin = NULL, smax = NULL, issuit = 'Yes',
+    npoints = NULL, spacing = 'auto', target_error = 0.05, max_shifts = 32,
+    seed = NULL,
     dry_run = FALSE,
     show_cml = TRUE, show_result = TRUE){
   # param3 = 25000
@@ -1145,6 +1156,16 @@ lcc_py <- function(
     crs,
     backend,
     format(mem_gb, scientific=F))
+
+  if (source_mode == 'lattice') {
+    if (is.null(smin) | is.null(smax) | is.null(npoints)) {
+      stop('Lattice mode needs smin, smax and npoints')
+    }
+    aargs <- c(aargs, 'lattice', format(smin, scientific=F), format(smax, scientific=F),
+               issuit, format(npoints, scientific=F), format(spacing, scientific=F),
+               format(target_error, scientific=F), format(max_shifts, scientific=F),
+               ifelse(is.null(seed), 'None', format(seed, scientific=F)))
+  }
 
   (cmd_ <- paste0(
     adaptFilePath(py), ' ', paste(aargs, collapse = ' '), collapse = ''))
@@ -2048,6 +2069,11 @@ lccZarrB_py <- function(inshp, intif, outtif,
 #' @param py Python executable location. Default is obtained from `Sys.getenv("COLA_PYTHON_PATH")`
 #' @param backend String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.
 #' @param mem_gb Numeric. Memory budget in GB for the 'grid' backend (default 8). Each source point is searched only on a window of the raster around it, and points are run in groups sized to fit this budget. Smaller values use less memory but may take longer.
+#' @param source_mode String. 'points' (default) reads source points from `inshp`. 'lattice' reads a habitat raster from `inshp` instead (same grid as `intif`) and puts sources on a lattice weighted by habitat, scaled to the expected output of a run with `npoints` random points from `points_py()` with the same `smin`, `smax` and `issuit`. One deterministic run replaces averaging many random draws. Needs backend 'grid'.
+#' @param smin,smax Numeric. Lattice mode: habitat value range, as for `points_py()`. Cells outside it get no sources.
+#' @param issuit String. Lattice mode: 'Yes' if `inshp` is suitability, 'No' if it is resistance, as for `points_py()`.
+#' @param npoints Numeric. Lattice mode: the number of random points the output is scaled to.
+#' @param spacing Lattice mode: spacing in cells, or 'auto' (default) for 0.3 x the real reach (0.2 x for the gaussian kernel). The real reach is how far `maxdist` gets an animal on the ground, measured from searches out of a sample of habitat cells; it is printed before the run.
 #' @param pyscript Python script location. Default is obtained from `system.file(package = 'cola', 'python/lcc_joblib.py')`
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
 #' @param show_result Logical. Print the command line result? Default TRUE
@@ -2071,6 +2097,8 @@ crk_py <- function(inshp, intif, outtif,
                    ncores = as.numeric(Sys.getenv('COLA_NCORES')),
                    crs = 'None',
                    backend = 'grid', mem_gb = 8,
+                   source_mode = 'points', smin = NULL, smax = NULL, issuit = 'Yes',
+                   npoints = NULL, spacing = 'auto',
                    py = Sys.getenv("COLA_PYTHON_PATH"),
                    pyscript = system.file(package = 'cola', 'python/crk.py'),
                    dry_run = FALSE,
@@ -2114,6 +2142,14 @@ crk_py <- function(inshp, intif, outtif,
     backend,
     format(mem_gb, scientific=F)
     )
+
+  if (source_mode == 'lattice') {
+    if (is.null(smin) | is.null(smax) | is.null(npoints)) {
+      stop('Lattice mode needs smin, smax and npoints')
+    }
+    aargs <- c(aargs, 'lattice', format(smin, scientific=F), format(smax, scientific=F),
+               issuit, format(npoints, scientific=F), format(spacing, scientific=F))
+  }
 
   # (cmd_crk <- paste0(
   #   quotepath(py), ' ', quotepath(pyscript), ' ',

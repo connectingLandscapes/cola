@@ -17,6 +17,7 @@ import sys
 import osgeo
 import rasterio as rio
 import cola_functions as cf
+import lattice_sources as ls
 import pandas as pd
 import geopandas as gpd
 import numpy as np
@@ -94,19 +95,9 @@ def main() -> None:
         raise Exception('X and Y cell dimensions must be equal. Reformat resistance grid so that cell dimensions are the same in X and Y directions.')
    
     #%%
-    # Convert no data value to nan
-    r[r==-9999] = np.nan
-    
-    # Convert raster values outside the provided range to nan
-    r[r < sMin] = np.nan
-    r[r > sMax] = np.nan
-    
-    # Rescale to 0-1
-    rRsc = (r - sMin) / (sMax - sMin)
-    
-    # If resistance, invert
-    if isSuitability == 'No':
-        rRsc = 1-rRsc
+    # Convert no data and values outside the provided range to nan,
+    # rescale to 0-1, and invert if resistance (shared with lattice sources)
+    rRsc = ls.rescale_habitat(r, sMin, sMax, isSuitability)
     
     #%%
     # Subtract random array from rescaled suitability array

@@ -951,6 +951,22 @@ def _lcp(DA, DB, pa, pb):
 
 
 @njit(parallel=True, cache=True)
+def _count_corridors_w(DA, DB, pa, pb, thr, wp, counts, r0, c0, rowStart, nodeCols):
+    """As _count_corridors, adding each pair's weight wp[p] instead of 1
+    (float counts, for weighted lattice sources)."""
+    for wr in prange(rowStart.shape[0] - 1):
+        for p in range(pa.shape[0]):
+            t = thr[p]
+            if t == np.inf:
+                continue
+            a = DA[pa[p]]
+            b = DB[pb[p]]
+            for v in range(rowStart[wr], rowStart[wr + 1]):
+                if a[v] + b[v] <= t:
+                    counts[r0 + wr, c0 + nodeCols[v]] += wp[p]
+
+
+@njit(parallel=True, cache=True)
 def _count_corridors(DA, DB, pa, pb, thr, counts, r0, c0, rowStart, nodeCols):
     """Add 1 to counts (full raster) on each pair's corridor cells, the
     window nodes with DA + DB <= thr. Parallel over window rows, so no
@@ -967,9 +983,10 @@ def _count_corridors(DA, DB, pa, pb, thr, counts, r0, c0, rowStart, nodeCols):
                     counts[r0 + wr, c0 + nodeCols[v]] += 1
 
 
-def _corridors(DA, DB, pa, pb, corrTolerance, counts, win):
+def _corridors(DA, DB, pa, pb, corrTolerance, counts, win, wp=None):
     """Corridor counts for pairs (DA row pa, DB row pb), as lcc.py
-    computes them: cells with sum <= lcp + corrTolerance + 0.001."""
+    computes them: cells with sum <= lcp + corrTolerance + 0.001. With
+    pair weights wp, each pair adds its weight instead of 1."""
     if len(pa) == 0:
         return
     pa = np.ascontiguousarray(pa, dtype=np.int64)
@@ -977,8 +994,12 @@ def _corridors(DA, DB, pa, pb, corrTolerance, counts, win):
     lcp = _lcp(DA, DB, pa, pb)
     # Same operations, in the same order, as lcc.py
     thr = lcp + float(corrTolerance) + 0.001
-    _count_corridors(DA, DB, pa, pb, thr, counts, win.r0, win.c0, win.rowStart,
-                     win.nodeCols)
+    if wp is None:
+        _count_corridors(DA, DB, pa, pb, thr, counts, win.r0, win.c0, win.rowStart,
+                         win.nodeCols)
+    else:
+        _count_corridors_w(DA, DB, pa, pb, thr, np.ascontiguousarray(wp, dtype=np.float64),
+                           counts, win.r0, win.c0, win.rowStart, win.nodeCols)
 
 
 def kd_blocks(rows, cols, idx, cap):
@@ -1081,7 +1102,7 @@ def plan_lcc_blocks(valid, rows, cols, pairs, margin, availBytes, cap=None):
 
 
 def lcc_block(win, srcRows, srcCols, b, own, oth, cross, blockOf, cap, cellSize, R,
-              corrTolerance, counts, nThreads=1):
+              corrTolerance, counts, nThreads=1, weights=None):
     """
     Corridors of the pairs owned by one block, as lcc_grid() computes
     them, added to counts.
@@ -1092,7 +1113,9 @@ def lcc_block(win, srcRows, srcCols, b, own, oth, cross, blockOf, cap, cellSize,
     block's sources; own, oth and cross give each owned pair's owner (in
     b), partner, and whether the partner is in another block; blockOf
     orders the partners. Partner searches run cap at a time. Returns the
-    number of partner sources and of corridors.
+    number of partner sources and of corridors. With per-source weights,
+    each pair adds the product of its sources' weights (counts must then
+    be float).
     """
     margin1 = 1 + 1e-9
     rowOf = np.full(len(srcRows), -1, dtype=np.int64)
@@ -1102,7 +1125,8 @@ def lcc_block(win, srcRows, srcCols, b, own, oth, cross, blockOf, cap, cellSize,
     # Pairs with both ends in this block
     sel = ~cross
     nPairs = int(sel.sum())
-    _corridors(Di, Di, rowOf[own[sel]], rowOf[oth[sel]], corrTolerance, counts, win)
+    wp = None if weights is None else weights[own[sel]] * weights[oth[sel]]
+    _corridors(Di, Di, rowOf[own[sel]], rowOf[oth[sel]], corrTolerance, counts, win, wp)
     # Pairs with a partner in a later block, partners taken in chunks
     sel = np.flatnonzero(cross)
     nPart = 0
@@ -1135,14 +1159,15 @@ def lcc_block(win, srcRows, srcCols, b, own, oth, cross, blockOf, cap, cellSize,
             Dj = window_distances(win, pNode[s0:s0 + cap], cellSize, R, h=h,
                                   pBounds=pBounds, nThreads=nThreads)
             del h
-            _corridors(Di, Dj, pa, pb, corrTolerance, counts, win)
+            wp = None if weights is None else weights[own[ps]] * weights[oth[ps]]
+            _corridors(Di, Dj, pa, pb, corrTolerance, counts, win, wp)
             nPairs += len(ps)
             del Dj
     return nPart, nPairs
 
 
 def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
-             memGB=8, nThreads=1, cap=None, verbose=True):
+             memGB=8, nThreads=1, cap=None, verbose=True, weights=None):
     """
     Least cost corridor counts, as lcc.py computes them, in blocks of
     nearby sources so that peak memory stays within memGB.
@@ -1167,11 +1192,15 @@ def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
         Number of threads.
     cap : int, optional
         Block size to use instead of the largest that fits memGB (for testing).
+    weights : 1d float array, optional
+        Weight of each source (lattice sources). Each pair then adds the
+        product of its sources' weights instead of 1.
 
     Returns
     -------
-    counts : 2d int64 array, raster shaped
-        Number of corridors that cross each cell.
+    counts : 2d array, raster shaped
+        Number of corridors that cross each cell (int64), or with weights
+        the summed pair weights (float64).
 
     Notes
     -----
@@ -1188,7 +1217,11 @@ def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
     srcRows = np.asarray(srcRows, dtype=np.int64)
     srcCols = np.asarray(srcCols, dtype=np.int64)
     pairs = np.asarray(pairs, dtype=np.int64).reshape(-1, 2)
-    counts = np.zeros(r.shape, dtype=np.int64)
+    if weights is not None:
+        weights = np.ascontiguousarray(weights, dtype=np.float64)
+        if weights.shape != srcRows.shape:
+            raise ValueError('weights should have one value per source.')
+    counts = np.zeros(r.shape, dtype=np.int64 if weights is None else np.float64)
     if len(pairs) == 0:
         return counts
     r = np.ascontiguousarray(r, dtype=np.float32)
@@ -1220,7 +1253,7 @@ def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
         sk = ownBlock == k
         nPart, nPairs = lcc_block(win, srcRows, srcCols, b, own[sk], oth[sk], cross[sk],
                                   plan['blockOf'], cap, cellSize, R, corrTolerance,
-                                  counts, nThreads)
+                                  counts, nThreads, weights)
         if verbose:
             print(f'Block {k + 1}/{nBlocks}: {len(b)} sources, {nPart} partner sources, '
                   f'{nPairs:,} corridors, window {win.r1 - win.r0} x {win.c1 - win.c0}, '
@@ -1242,9 +1275,9 @@ def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
 # over the tile's window, and the buffers are then added to the surface
 # in tile order, so no two threads write the same cell.
 @njit(cache=True)
-def _wcrk_tile(r, srcR, srcC, idx, margin, cellSize, maxDist, shape,
+def _wcrk_tile(r, srcR, srcC, srcWt, idx, margin, cellSize, maxDist, shape,
                dThreshold, kCut, volConst, tr0, tc0, acc, dist):
-    """Kernels of sources idx summed into acc, the tile's window buffer
+    """Kernels of sources idx, each times its weight srcWt, summed into acc, the tile's window buffer
     with its top left cell at raster row tr0, column tc0. Returns the
     raster rows and columns (r0, r1, c0, c1) of the cells given a value,
     with r1 = 0 if none were."""
@@ -1275,7 +1308,7 @@ def _wcrk_tile(r, srcR, srcC, idx, margin, cellSize, maxDist, shape,
                 q = v // wc
                 gr = r0 + q
                 gc = c0 + v - q * wc
-                acc[gr - tr0, gc - tc0] += k * volConst
+                acc[gr - tr0, gc - tc0] += k * volConst * srcWt[s]
                 br0 = min(br0, gr)
                 br1 = max(br1, gr + 1)
                 bc0 = min(bc0, gc)
@@ -1307,7 +1340,7 @@ def _merge_tiles(total, bufs, tWin, boxes):
 
 
 @njit(parallel=True, cache=True)
-def _wcrk_wave(r, srcR, srcC, order, tStart, tWin, margin, cellSize, maxDist,
+def _wcrk_wave(r, srcR, srcC, srcWt, order, tStart, tWin, margin, cellSize, maxDist,
                shape, dThreshold, kCut, volConst, bufs, dists, boxes):
     """One tile per buffer: tile t has sources order[tStart[t]:tStart[t + 1]]
     and window tWin[t] (r0, r1, c0, c1). The cells its kernels reach go
@@ -1316,7 +1349,7 @@ def _wcrk_wave(r, srcR, srcC, order, tStart, tWin, margin, cellSize, maxDist,
         h = tWin[t, 1] - tWin[t, 0]
         w = tWin[t, 3] - tWin[t, 2]
         acc = bufs[t, :h * w].reshape((h, w))
-        b0, b1, b2, b3 = _wcrk_tile(r, srcR, srcC, order[tStart[t]:tStart[t + 1]],
+        b0, b1, b2, b3 = _wcrk_tile(r, srcR, srcC, srcWt, order[tStart[t]:tStart[t + 1]],
                                     margin, cellSize, maxDist, shape, dThreshold,
                                     kCut, volConst, tWin[t, 0], tWin[t, 2], acc,
                                     dists[t])
@@ -1327,7 +1360,7 @@ def _wcrk_wave(r, srcR, srcC, order, tStart, tWin, margin, cellSize, maxDist,
 
 
 @njit(parallel=True, cache=True)
-def _wcrk_private(r, srcR, srcC, order, margin, cellSize, maxDist, shape,
+def _wcrk_private(r, srcR, srcC, srcWt, order, margin, cellSize, maxDist, shape,
                   dThreshold, kCut, volConst, nThreads, srcW):
     """Each thread sums the kernels of sources order[t::nThreads] into its
     own raster-sized buffer; the buffers are then added in thread order."""
@@ -1335,7 +1368,7 @@ def _wcrk_private(r, srcR, srcC, order, margin, cellSize, maxDist, shape,
     acc = np.zeros((nThreads, nRows, nCols))
     for t in prange(nThreads):
         dist = np.full(srcW, np.inf)
-        _wcrk_tile(r, srcR, srcC, order[t::nThreads], margin, cellSize, maxDist,
+        _wcrk_tile(r, srcR, srcC, srcWt, order[t::nThreads], margin, cellSize, maxDist,
                    shape, dThreshold, kCut, volConst, 0, 0, acc[t], dist)
     total = np.zeros((nRows, nCols))
     for i in prange(nRows):
@@ -1382,7 +1415,7 @@ def plan_crk_tiles(rows, cols, margin, shape, nThreads, availBytes, cap=None):
 
 
 def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
-                 kvol=1, memGB=8, nThreads=1, cap=None, verbose=True):
+                 kvol=1, memGB=8, nThreads=1, cap=None, verbose=True, weights=None):
     """
     Cumulative resistant kernel surface, as crk.py computes it, with each
     source searched on a window of its kernel radius, so that peak memory
@@ -1401,6 +1434,10 @@ def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
         tile buffers.
     cap : int, optional
         Tile size to use instead of the planned one (for testing).
+    weights : 1d float array, optional
+        Weight of each source (lattice sources); each kernel is multiplied
+        by its source's weight. None gives every source weight 1, which
+        leaves the result unchanged.
 
     Returns
     -------
@@ -1424,6 +1461,12 @@ def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
     srcC = np.ascontiguousarray(srcCols, dtype=np.int64)
     if len(srcR) == 0:
         return np.zeros(r.shape)
+    if weights is None:
+        srcWt = np.ones(len(srcR))
+    else:
+        srcWt = np.ascontiguousarray(weights, dtype=np.float64)
+        if srcWt.shape != srcR.shape:
+            raise ValueError('weights should have one value per source.')
     r = np.ascontiguousarray(r, dtype=np.float32)
     margin = _margin(maxDist, cellSize)
     # Raster, kernel surface (8 bytes a cell), and crk.py's float32 copy
@@ -1444,7 +1487,7 @@ def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
                   f'window up to {srcW:,} cells; estimated peak '
                   f'{(privNeed + fixed) / 2**30:.3g} GB', flush=True)
         order = np.concatenate(kd_blocks(srcR, srcC, np.arange(len(srcR)), 1)).astype(np.int64)
-        total = _wcrk_private(r, srcR, srcC, order, margin, float(cellSize), maxDist,
+        total = _wcrk_private(r, srcR, srcC, srcWt, order, margin, float(cellSize), maxDist,
                               shape, dThreshold, kCut, volConst, nThreads, srcW)
         if verbose:
             print(f'Kernels took {time.perf_counter() - tic:.1f} s', flush=True)
@@ -1472,7 +1515,7 @@ def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
         tStart[1:] = np.cumsum([len(tiles[t]) for t in ts])
         tWin = np.ascontiguousarray(wins[ts])
         boxes = np.zeros((len(ts), 4), dtype=np.int64)
-        _wcrk_wave(r, srcR, srcC, order, tStart, tWin, margin, float(cellSize),
+        _wcrk_wave(r, srcR, srcC, srcWt, order, tStart, tWin, margin, float(cellSize),
                    maxDist, shape, dThreshold, kCut, volConst, bufs, dists, boxes)
         # Add the tile buffers to the surface in tile order
         _merge_tiles(total, bufs, tWin, boxes)

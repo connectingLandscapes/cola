@@ -17,6 +17,15 @@ lcc_py(
   crs = "None",
   backend = "grid",
   mem_gb = 8,
+  source_mode = "points",
+  smin = NULL,
+  smax = NULL,
+  issuit = "Yes",
+  npoints = NULL,
+  spacing = "auto",
+  target_error = 0.05,
+  max_shifts = 32,
+  seed = NULL,
   dry_run = FALSE,
   show_cml = TRUE,
   show_result = TRUE
@@ -46,6 +55,22 @@ lcc_py(
 \item{backend}{String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.}
 
 \item{mem_gb}{Numeric. Memory budget in GB for the 'grid' backend (default 8). Corridors are built in blocks of nearby source points, each on a window of the raster, sized to fit this budget. Smaller values use less memory but may take longer. Results do not depend on it.}
+
+\item{source_mode}{String. 'points' (default) reads source points from `inshp`. 'lattice' reads a habitat raster from `inshp` instead (same grid as `intif`) and puts sources on a lattice weighted by habitat, scaled to the expected output of a run with `npoints` random points from `points_py()` with the same `smin`, `smax` and `issuit`. One deterministic run replaces averaging many random draws. Needs backend 'grid'.}
+
+\item{smin,smax}{Numeric. Lattice mode: habitat value range, as for `points_py()`. Cells outside it get no sources.}
+
+\item{issuit}{String. Lattice mode: 'Yes' if `inshp` is suitability, 'No' if it is resistance, as for `points_py()`.}
+
+\item{npoints}{Numeric. Lattice mode: the number of random points the output is scaled to.}
+
+\item{spacing}{Lattice mode: spacing in cells, or 'auto' (default) for 0.3 x the real reach when averaging lattice runs (0.1 x for a single lattice). The real reach is how far `maxdist` gets an animal on the ground, measured from searches out of a sample of habitat cells; it is printed before the run.}
+
+\item{target_error}{Numeric. Lattice mode: runs, each pairing the sources of two lattices with random origins, are averaged until the mean changes by less than this (median relative change per cell) when the number of runs doubles. That change estimates the remaining error of the average. Default 0.05.}
+
+\item{max_shifts}{Numeric. Lattice mode: most lattice runs to average (default 32). 1 runs a single lattice.}
+
+\item{seed}{Numeric. Lattice mode: seed for the lattice origins. Default NULL (different each run).}
 
 \item{dry_run}{Logical. Only create the command line and not run it. Default FALSE}
 
