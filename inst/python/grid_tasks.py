@@ -188,17 +188,19 @@ def plan_lattice(a, rg, srcNodata, profile, dist, fraction, kind):
     habNodata = habitat_nodata(a.habitat, profile, a.crs)
     getW = weight_reader(os.path.abspath(a.habitat), habNodata, rg, srcNodata, a.smin, a.smax,
                          a.issuit, W)
-    rows, cols = ls.sample_habitat_cells(getW, (H, W), 50, 0)
+    rows, cols = ls.sample_habitat_cells(getW, (H, W), ls.REACH_SAMPLE, 0)
     reach = ls.reach_from_cells(rows, cols,
                                 lambda r0, r1, c0, c1: read_window(rg, srcNodata, r0, r1, c0, c1),
                                 (H, W), cSize, dist)
+    rTyp = ls.typical_resistance_strips(lambda r0, r1: read_window(rg, srcNodata, r0, r1, 0, W),
+                                        getW, (H, W))
     s, suggested = ls.parse_spacing(a.spacing, reach, cSize, fraction)
     nValid, wTotal = 0, 0.0
     for r0, r1 in ls.strip_rows((H, W)):
         wb = getW(r0, r1)
         nValid += int(np.count_nonzero(wb > 0))
         wTotal += float(wb.sum())
-    ls.report_stats(kind, a.npoints, nValid, wTotal, None, dist, reach, s, suggested, cSize,
+    ls.report_stats(kind, a.npoints, nValid, wTotal, rTyp, dist, reach, s, suggested, cSize,
                     fraction)
     return getW, s, reach
 

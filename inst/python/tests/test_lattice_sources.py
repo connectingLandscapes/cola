@@ -116,6 +116,27 @@ def test_typical_resistance_and_spacing():
     assert 28 < reach < 31, reach
     # Higher resistance shrinks it in proportion
     assert abs(ls.measured_reach(4 * r, w, 1.0, 120.0) - reach) < 1e-9
+    # Coasts and the raster edge do not shorten it: a cell on the corner of
+    # the map, and one on a coast with sea (nodata) on one side
+    w2 = np.zeros(r.shape)
+    w2[0, 0] = 1
+    assert 28 < ls.measured_reach(r, w2, 1.0, 30.0) < 31
+    sea = r.copy()
+    sea[:, 41:] = -9999
+    assert abs(ls.measured_reach(sea, w, 1.0, 30.0) - reach) < 1.5
+
+
+def test_typical_resistance_strips():
+    rng = np.random.default_rng(1)
+    res = rng.integers(1, 20, (40, 30)).astype('float32')
+    res[5:9, 3:7] = -9999
+    w = rng.uniform(0, 1, res.shape) * (rng.uniform(size=res.shape) > 0.3)
+    w[res == -9999] = 0
+    want = ls.typical_resistance(res, w)
+    # Strips of 3 rows (90 cells) give the same value as the whole raster
+    got = ls.typical_resistance_strips(lambda a, b: res[a:b], lambda a, b: w[a:b], res.shape,
+                                       cells=90)
+    assert got == want
 
 
 def test_change_measure():

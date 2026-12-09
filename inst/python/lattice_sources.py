@@ -31,29 +31,34 @@ enough.
 
 Spacing is set from the "real reach", how far the distance threshold gets
 an animal on the ground. It is measured from searches out of a sample of
-habitat cells (measured_reach(): the radius of a circle with the area each
-search reaches, median over the sample). The habitat-weighted median
-resistance R_typ gives a quicker estimate, dThreshold / R_typ, but it
-overstates the reach where habitat sits on the lowest resistance while
-paths between habitat cross the matrix (on the Sabah clouded leopard map,
-R_typ = 1 gave 100 cells against a measured 53, and spacing from it missed
-the 5% target by 2-3x).
+500 habitat cells (measured_reach(): for each cell, the distance to its
+n-th nearest valid cell, n being the cells the search reaches, so that
+coasts and nodata do not shorten it; median over the sample). Fewer cells
+give an unstable median: reach varies widely between cells, and the median
+of 50 varied by 5-19% between samples on the civet, Sabah and pig maps,
+against 1-5% for 500. The habitat-weighted median resistance R_typ gives a
+second estimate, dThreshold / R_typ, printed for comparison only. It can
+overstate the reach about twice (Sabah clouded leopard at 500 m, where
+habitat sits on the lowest resistance while paths between habitat cross
+the matrix), so the spacing is not set from it.
 
 Kernels: s <= 0.3 x real reach (0.2 x for the gaussian kernel).
 Corridors: s <= 0.3 x real reach, averaging runs; 0.1 x for a single
 lattice. On the clouded leopard map (300 points, threshold 100,000,
-tolerance 2,000) the averaged runs were about 3% from the random-point
-mean at 0.3 x and about 7% at 0.5 x. The spacing does not need to be
+tolerance 2,000) the default spacing (32 cells, 0.3 x a measured reach of
+107.5 cells) stopped after 32 runs with a change of 4.5%, and the average
+was 5.5% from the random-point mean. The spacing does not need to be
 finer than the corridors are wide: lattice points are only pair ends.
 
-Where the fractions come from: they were first calibrated (tiger_corridors
-tests on civet, Sabah and pig landscapes) with the reach taken as
-dThreshold / R_typ. Measured reach is shorter wherever R_typ understates
-the resistance animals cross, so the same fraction of measured reach is
-the same or finer spacing, and costlier: sources per lattice grow as
-1 / s^2, and lcc pairs as about 1 / s^4. On the clouded leopard map the
-measured-reach fractions were needed to reach the 5% target (crk 5.1%
-error at 0.3 x measured reach, 10-17% at 0.3 x dThreshold / R_typ).
+Where the fractions come from: tiger_corridors tests on civet (300 m),
+Sabah (1.2 km) and pig (2 km) landscapes, re-expressed in measured-reach
+units (2,000 sample cells), and the Sabah clouded leopard map at 500 m.
+The defaults hold at about 5% median error. Pig sets the bound for
+kernels (6.0% at 0.38 x), gaussian kernels 2.8-4.1% at 0.19-0.25 x, a
+single lcc lattice 5.9-7.4% at 0.10-0.12 x. On the leopard map crk had
+5.1% error at 0.3 x measured reach but 10-17% at 0.3 x dThreshold / R_typ.
+Finer spacing costs time: sources per lattice grow as 1 / s^2, and lcc
+pairs as about 1 / s^4.
 
 @author: pj276
 """
@@ -146,14 +151,19 @@ def sample_habitat_cells(getW, shape, n, seed=0):
     return cells // W, cells % W
 
 
+REACH_SAMPLE = 500
+
+
 def reach_from_cells(rows, cols, readR, shape, cellSize, dThreshold):
     """
-    Real reach in map units from searches out of the given cells: the
-    radius of the circle with the same area as the cells within
-    dThreshold, median over the cells. readR(r0, r1, c0, c1) gives that
-    window of the resistance grid (preprocessed); each search runs on a
-    window of dThreshold around its cell, which holds every cell it can
-    reach.
+    Real reach in map units from searches out of the given cells, median
+    over the cells. Each cell's reach is the distance from it to its n-th
+    nearest valid cell, where n is the number of cells within dThreshold:
+    the radius of the circle with that area, except that nodata, sea and
+    the raster edge do not count towards the circle. readR(r0, r1, c0, c1)
+    gives that window of the resistance grid (preprocessed); each search
+    runs on a window of dThreshold around its cell, which holds every
+    cell it can reach.
     """
     import grid_dijkstra as gd
     m = gd._margin(dThreshold, cellSize)
@@ -162,22 +172,48 @@ def reach_from_cells(rows, cols, readR, shape, cellSize, dThreshold):
         r, c = int(r), int(c)
         r0, r1 = max(0, r - m), min(shape[0], r + m + 1)
         c0, c1 = max(0, c - m), min(shape[1], c + m + 1)
-        k = gd.crk_windowed(readR(r0, r1, c0, c1), np.array([r - r0]), np.array([c - c0]),
+        win = readR(r0, r1, c0, c1)
+        k = gd.crk_windowed(win, np.array([r - r0]), np.array([c - c0]),
                             cellSize, dThreshold, 'linear', verbose=False)
-        radii.append(np.sqrt(np.count_nonzero(k > 0) / np.pi))
+        n = int(np.count_nonzero(k > 0))
+        vr, vc = np.nonzero(win >= 1)
+        d2 = (vr - (r - r0)) ** 2 + (vc - (c - c0)) ** 2
+        radii.append(float(np.sqrt(np.partition(d2, n - 1)[n - 1])) if n > 0 else 0.0)
     return float(np.median(radii)) * cellSize
 
 
-def measured_reach(r, w, cellSize, dThreshold, nSample=50, seed=0):
+def measured_reach(r, w, cellSize, dThreshold, nSample=REACH_SAMPLE, seed=0):
     """
-    Real reach in map units: for a sample of habitat cells (drawn with
-    probability proportional to w, from a fixed seed), the radius of the
-    circle with the same area as the cells within dThreshold, median over
-    the sample.
+    Real reach in map units (reach_from_cells()) from a sample of nSample
+    habitat cells, drawn with probability proportional to w from a fixed
+    seed.
     """
     rows, cols = sample_habitat_cells(lambda a, b: w[a:b], w.shape, nSample, seed)
     return reach_from_cells(rows, cols, lambda r0, r1, c0, c1: r[r0:r1, c0:c1], r.shape,
                             cellSize, dThreshold)
+
+
+def typical_resistance_strips(getR, getW, shape, cells=2**24):
+    """
+    typical_resistance() computed in row strips: getR(r0, r1) and
+    getW(r0, r1) give rows r0:r1 of the resistance (preprocessed) and the
+    weights. Equal weights of equal resistance are pooled, so memory
+    grows with the number of distinct resistance values.
+    """
+    vals, wsum = np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
+    for a, b in strip_rows(shape, cells):
+        res, w = getR(a, b), getW(a, b)
+        sel = (w > 0) & (res != -9999)
+        if not np.any(sel):
+            continue
+        u, inv = np.unique(np.concatenate([vals, res[sel].astype(np.float64)]),
+                           return_inverse=True)
+        wsum = np.bincount(inv, weights=np.concatenate([wsum, w[sel]]), minlength=len(u))
+        vals = u
+    if len(vals) == 0:
+        raise ValueError('No cells with habitat value above 0 on the resistance grid.')
+    cum = np.cumsum(wsum)
+    return float(vals[np.searchsorted(cum, 0.5 * cum[-1])])
 
 
 def suggest_spacing(reach, cellSize, fraction):
@@ -267,15 +303,14 @@ def report(kind, nPoints, w, rTyp, dThreshold, reach, s, suggested, cellSize, fr
 def report_stats(kind, nPoints, nValid, wTotal, rTyp, dThreshold, reach, s, suggested,
                  cellSize, fraction):
     """Pre-run report from the number of habitat cells and their total
-    weight; rTyp may be None (not computed)."""
+    weight."""
     print(f'Lattice sources ({kind}): {nPoints:,} points modelled; {nValid:,} habitat '
           f'cells, habitat total {wTotal:,.1f}', flush=True)
-    extra = '' if rTyp is None else (
-        f' (threshold / habitat-weighted median resistance {rTyp:g} would give '
-        f'{dThreshold / rTyp / cellSize:,.1f} cells)')
+    typ = dThreshold / rTyp
     print(f'Real reach {reach:,.0f} map units ({reach / cellSize:,.1f} cells) measured '
-          f'from sample searches{extra}', flush=True)
-    print(f'Suggested spacing {suggested} cells ({fraction} x real reach); using {s} '
+          f'from sample searches; threshold / habitat-weighted median resistance {rTyp:g} '
+          f'gives {typ:,.0f} ({typ / cellSize:,.1f} cells)', flush=True)
+    print(f'Suggested spacing {suggested} cells ({fraction} x measured reach); using {s} '
           f'cells, about {nValid // (s * s):,} sources per lattice', flush=True)
     if nPoints > wTotal:
         print(f'Warning: {nPoints:,} points is more than the habitat total '
