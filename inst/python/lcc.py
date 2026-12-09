@@ -113,8 +113,8 @@ def main() -> None:
         lattice = dict(sMin=float(sys.argv[12]), sMax=float(sys.argv[13]),
                        isSuit=sys.argv[14], nPoints=int(sys.argv[15]),
                        spacing=sys.argv[16] if len(sys.argv) > 16 else 'auto',
-                       targetError=float(sys.argv[17]) if len(sys.argv) > 17 else 0.05,
-                       maxShifts=int(sys.argv[18]) if len(sys.argv) > 18 else 32,
+                       targetError=float(sys.argv[17]) if len(sys.argv) > 17 else 0.04,
+                       maxShifts=int(sys.argv[18]) if len(sys.argv) > 18 else 64,
                        seed=int(sys.argv[19]) if len(sys.argv) > 19 and sys.argv[19] != 'None' else None)
 
     # Convert gaussian smoother radius to integer

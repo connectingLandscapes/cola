@@ -45,9 +45,10 @@ the matrix), so the spacing is not set from it.
 Kernels: s <= 0.3 x real reach (0.2 x for the gaussian kernel).
 Corridors: s <= 0.3 x real reach, averaging runs; 0.1 x for a single
 lattice. On the clouded leopard map (300 points, threshold 100,000,
-tolerance 2,000) the default spacing (32 cells, 0.3 x a measured reach of
-107.5 cells) stopped after 32 runs with a change of 4.5%, and the average
-was 5.5% from the random-point mean. The spacing does not need to be
+tolerance 2,000) the default spacing is 32 cells (0.3 x a measured reach
+of 107.5 cells). With a 5% target it stopped after 32 runs (change 4.5%),
+5.5% from the random-point mean; with the default 4% target, after 64
+runs (change 2.7%), 3.1% from it. The spacing does not need to be
 finer than the corridors are wide: lattice points are only pair ends.
 
 Where the fractions come from: tiger_corridors tests on civet (300 m),
@@ -407,7 +408,7 @@ def _lcc_run(r, rows, cols, ws, cross, scale, cellSize, dThreshold, corrToleranc
 
 
 def lcc_lattice(r, w, cellSize, dThreshold, corrTolerance, nPoints, s,
-                targetError=0.05, maxShifts=32, seed=None, reach=None,
+                targetError=0.04, maxShifts=64, seed=None, reach=None,
                 memGB=8, nThreads=1, verbose=True):
     """
     Corridor surface from lattices at spacing s, scaled to the expected
@@ -422,8 +423,10 @@ def lcc_lattice(r, w, cellSize, dThreshold, corrTolerance, nPoints, s,
     the median relative change is below targetError, or at maxShifts
     runs. Because two-origin runs are unbiased, M_K - M_{K/2} has the
     same spread as the error of M_K (variance sigma^2 / K for both), so
-    the change estimates the error of the average itself (on the clouded
-    leopard map: change 4.1% at 32 runs, error about 4.3%). The
+    the change estimates the error of the average itself, slightly low
+    (0.8 to 0.94 times the error in tests; on the clouded leopard map,
+    change 4.5% at 32 runs against an error of 5.5%), hence the 4%
+    default for about 5%. The
     comparison skips a band of one real reach (reach, map
     units) along the raster edge, where sources beyond the edge are
     missing.

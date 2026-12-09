@@ -35,7 +35,7 @@ The merge step averages the runs and reports how much the mean changed
 from the first half of the runs to all of them, which estimates the
 error of the average, slightly low (0.8 to 0.94 times the true error in
 tests), so set --target about 20% below the error you can accept, e.g.
-0.04 for 5%. lcc.py stops adding runs once that change is
+0.04 (the default) for 5%. lcc.py stops adding runs once that change is
 below its target; here the number of runs is fixed in the plan, so if
 the change is above --target, plan again with more runs. --runs 1 runs
 a single lattice with all its pairs.
@@ -408,10 +408,10 @@ def main(argv=None):
                    help='lattice mode: lattice runs to average (default 16); 1 for a single lattice')
     s.add_argument('--seed', type=int, help='lattice mode: seed for the lattice origins '
                    '(default: drawn at random and recorded in the plan)')
-    s.add_argument('--target', type=float, default=0.05,
+    s.add_argument('--target', type=float, default=0.04,
                    help='lattice mode: target for the change from half the runs to all '
-                   '(default 0.05); the change reads slightly low, so set this about 20%% '
-                   'below the error you can accept, e.g. 0.04 for 5%%')
+                   '(default 0.04, for about 5%%); the change reads slightly low, so set this '
+                   'about 20%% below the error you can accept')
     s.add_argument('--resistance', required=True, help='resistance grid')
     s.add_argument('--workdir', required=True, help='directory for the plan and partials')
     s.add_argument('--out', required=True, help='output GeoTIFF')

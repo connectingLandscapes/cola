@@ -23,8 +23,8 @@ lcc_py(
   issuit = "Yes",
   npoints = NULL,
   spacing = "auto",
-  target_error = 0.05,
-  max_shifts = 32,
+  target_error = 0.04,
+  max_shifts = 64,
   seed = NULL,
   dry_run = FALSE,
   show_cml = TRUE,
@@ -66,9 +66,9 @@ lcc_py(
 
 \item{spacing}{Lattice mode: spacing in cells, or 'auto' (default) for 0.3 x the real reach when averaging lattice runs (0.1 x for a single lattice). The real reach is how far `maxdist` gets an animal on the ground, measured from searches out of a sample of habitat cells; it is printed before the run.}
 
-\item{target_error}{Numeric. Lattice mode: runs, each pairing the sources of two lattices with random origins, are averaged until the mean changes by less than this (median relative change per cell) when the number of runs doubles. That change estimates the remaining error of the average, slightly low (0.8 to 0.94 times the true error in tests), so set target_error about 20% below the error you can accept, e.g. 0.04 for 5%. Default 0.05.}
+\item{target_error}{Numeric. Lattice mode: runs, each pairing the sources of two lattices with random origins, are averaged until the mean changes by less than this (median relative change per cell) when the number of runs doubles. That change estimates the remaining error of the average, slightly low (0.8 to 0.94 times the true error in tests), so set target_error about 20% below the error you can accept. Default 0.04, for about 5%.}
 
-\item{max_shifts}{Numeric. Lattice mode: most lattice runs to average (default 32). 1 runs a single lattice.}
+\item{max_shifts}{Numeric. Lattice mode: most lattice runs to average (default 64). 1 runs a single lattice.}
 
 \item{seed}{Numeric. Lattice mode: seed for the lattice origins. Default NULL (different each run).}
 
