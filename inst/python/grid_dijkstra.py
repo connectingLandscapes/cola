@@ -934,72 +934,141 @@ def _row_min(D, rows):
 
 
 @njit(parallel=True, cache=True)
-def _lcp(DA, DB, pa, pb):
-    """Least cost path value of each pair: min over cells of DA + DB."""
+def _reach_boxes(D, nodeRows, nodeCols):
+    """Bounding box (first row, last row, first column, last column, in
+    window cells) of the nodes each row of D reached (finite distance);
+    last row -1 if it reached none."""
+    n = D.shape[0]
+    out = np.empty((n, 4), dtype=np.int64)
+    for i in prange(n):
+        d = D[i]
+        r0, r1, c0, c1 = 2**62, -1, 2**62, -1
+        for v in range(d.shape[0]):
+            if d[v] < np.inf:
+                rr = nodeRows[v]
+                cc = nodeCols[v]
+                if rr < r0:
+                    r0 = rr
+                if rr > r1:
+                    r1 = rr
+                if cc < c0:
+                    c0 = cc
+                if cc > c1:
+                    c1 = cc
+        out[i, 0] = r0
+        out[i, 1] = r1
+        out[i, 2] = c0
+        out[i, 3] = c1
+    return out
+
+
+@njit(cache=True)
+def _first_at_least(x, lo, hi, val):
+    """First index in lo:hi with x >= val (x ascending there); hi if none."""
+    while lo < hi:
+        m = (lo + hi) // 2
+        if x[m] < val:
+            lo = m + 1
+        else:
+            hi = m
+    return lo
+
+
+@njit(parallel=True, cache=True)
+def _lcp(DA, DB, pa, pb, box, rowStart, nodeCols):
+    """Least cost path value of each pair: min over cells of DA + DB.
+    Only cells in the pair's box (box[p]: first and last row and column,
+    the overlap of the two searches' reach) can have a finite sum."""
     n = pa.shape[0]
     out = np.empty(n)
     for p in prange(n):
         a = DA[pa[p]]
         b = DB[pb[p]]
         m = np.inf
-        for x in range(a.shape[0]):
-            s = a[x] + b[x]
-            if s < m:
-                m = s
+        for wr in range(box[p, 0], box[p, 1] + 1):
+            s0, s1 = rowStart[wr], rowStart[wr + 1]
+            v0 = _first_at_least(nodeCols, s0, s1, box[p, 2])
+            v1 = _first_at_least(nodeCols, v0, s1, box[p, 3] + 1)
+            for x in range(v0, v1):
+                s = a[x] + b[x]
+                if s < m:
+                    m = s
         out[p] = m
     return out
 
 
 @njit(parallel=True, cache=True)
-def _count_corridors_w(DA, DB, pa, pb, thr, wp, counts, r0, c0, rowStart, nodeCols):
+def _count_corridors_w(DA, DB, pa, pb, thr, wp, counts, r0, c0, rowStart, nodeCols, box):
     """As _count_corridors, adding each pair's weight wp[p] instead of 1
     (float counts, for weighted lattice sources)."""
     for wr in prange(rowStart.shape[0] - 1):
+        s0, s1 = rowStart[wr], rowStart[wr + 1]
         for p in range(pa.shape[0]):
             t = thr[p]
-            if t == np.inf:
+            if t == np.inf or wr < box[p, 0] or wr > box[p, 1]:
                 continue
             a = DA[pa[p]]
             b = DB[pb[p]]
-            for v in range(rowStart[wr], rowStart[wr + 1]):
+            v0 = _first_at_least(nodeCols, s0, s1, box[p, 2])
+            v1 = _first_at_least(nodeCols, v0, s1, box[p, 3] + 1)
+            for v in range(v0, v1):
                 if a[v] + b[v] <= t:
                     counts[r0 + wr, c0 + nodeCols[v]] += wp[p]
 
 
 @njit(parallel=True, cache=True)
-def _count_corridors(DA, DB, pa, pb, thr, counts, r0, c0, rowStart, nodeCols):
+def _count_corridors(DA, DB, pa, pb, thr, counts, r0, c0, rowStart, nodeCols, box):
     """Add 1 to counts (full raster) on each pair's corridor cells, the
-    window nodes with DA + DB <= thr. Parallel over window rows, so no
-    two threads write the same cell."""
+    window nodes with DA + DB <= thr, looking only in the pair's box.
+    Parallel over window rows, so no two threads write the same cell."""
     for wr in prange(rowStart.shape[0] - 1):
+        s0, s1 = rowStart[wr], rowStart[wr + 1]
         for p in range(pa.shape[0]):
             t = thr[p]
-            if t == np.inf:
+            if t == np.inf or wr < box[p, 0] or wr > box[p, 1]:
                 continue
             a = DA[pa[p]]
             b = DB[pb[p]]
-            for v in range(rowStart[wr], rowStart[wr + 1]):
+            v0 = _first_at_least(nodeCols, s0, s1, box[p, 2])
+            v1 = _first_at_least(nodeCols, v0, s1, box[p, 3] + 1)
+            for v in range(v0, v1):
                 if a[v] + b[v] <= t:
                     counts[r0 + wr, c0 + nodeCols[v]] += 1
 
 
-def _corridors(DA, DB, pa, pb, corrTolerance, counts, win, wp=None):
+def _corridors(DA, DB, pa, pb, corrTolerance, counts, win, wp=None, boxA=None, boxB=None):
     """Corridor counts for pairs (DA row pa, DB row pb), as lcc.py
     computes them: cells with sum <= lcp + corrTolerance + 0.001. With
-    pair weights wp, each pair adds its weight instead of 1."""
+    pair weights wp, each pair adds its weight instead of 1. boxA and
+    boxB are _reach_boxes() of DA and DB (computed if not given); a
+    corridor cell is reached by both searches, so each pair looks only
+    at the overlap of its two boxes, with the same result."""
     if len(pa) == 0:
         return
     pa = np.ascontiguousarray(pa, dtype=np.int64)
     pb = np.ascontiguousarray(pb, dtype=np.int64)
-    lcp = _lcp(DA, DB, pa, pb)
+    if boxA is None:
+        boxA = _reach_boxes(DA, win.nodeRows, win.nodeCols)
+    if boxB is None:
+        boxB = _reach_boxes(DB, win.nodeRows, win.nodeCols)
+    A, B = boxA[pa], boxB[pb]
+    box = np.empty((len(pa), 4), dtype=np.int64)
+    box[:, 0] = np.maximum(A[:, 0], B[:, 0])
+    box[:, 1] = np.minimum(A[:, 1], B[:, 1])
+    box[:, 2] = np.maximum(A[:, 2], B[:, 2])
+    box[:, 3] = np.minimum(A[:, 3], B[:, 3])
+    # An empty overlap (no row or no column in common): no rows to scan
+    box[(box[:, 0] > box[:, 1]) | (box[:, 2] > box[:, 3]), 1] = -1
+    rowStart = np.ascontiguousarray(win.rowStart, dtype=np.int64)
+    nodeCols = np.ascontiguousarray(win.nodeCols, dtype=np.int64)
+    lcp = _lcp(DA, DB, pa, pb, box, rowStart, nodeCols)
     # Same operations, in the same order, as lcc.py
     thr = lcp + float(corrTolerance) + 0.001
     if wp is None:
-        _count_corridors(DA, DB, pa, pb, thr, counts, win.r0, win.c0, win.rowStart,
-                         win.nodeCols)
+        _count_corridors(DA, DB, pa, pb, thr, counts, win.r0, win.c0, rowStart, nodeCols, box)
     else:
         _count_corridors_w(DA, DB, pa, pb, thr, np.ascontiguousarray(wp, dtype=np.float64),
-                           counts, win.r0, win.c0, win.rowStart, win.nodeCols)
+                           counts, win.r0, win.c0, rowStart, nodeCols, box)
 
 
 def kd_blocks(rows, cols, idx, cap):
@@ -1127,11 +1196,13 @@ def lcc_block(win, srcRows, srcCols, b, own, oth, cross, blockOf, cap, cellSize,
     rowOf[b] = np.arange(len(b))
     Di = window_distances(win, win.nodes(srcRows[b], srcCols[b]), cellSize, R,
                           nThreads=nThreads)
+    boxI = _reach_boxes(Di, win.nodeRows, win.nodeCols)
     # Pairs with both ends in this block
     sel = ~cross
     nPairs = int(sel.sum())
     wp = None if weights is None else weights[own[sel]] * weights[oth[sel]]
-    _corridors(Di, Di, rowOf[own[sel]], rowOf[oth[sel]], corrTolerance, counts, win, wp)
+    _corridors(Di, Di, rowOf[own[sel]], rowOf[oth[sel]], corrTolerance, counts, win, wp,
+               boxI, boxI)
     # Pairs with a partner in a later block, partners taken in chunks
     sel = np.flatnonzero(cross)
     nPart = 0
@@ -1165,7 +1236,7 @@ def lcc_block(win, srcRows, srcCols, b, own, oth, cross, blockOf, cap, cellSize,
                                   pBounds=pBounds, nThreads=nThreads)
             del h
             wp = None if weights is None else weights[own[ps]] * weights[oth[ps]]
-            _corridors(Di, Dj, pa, pb, corrTolerance, counts, win, wp)
+            _corridors(Di, Dj, pa, pb, corrTolerance, counts, win, wp, boxI)
             nPairs += len(ps)
             del Dj
     return nPart, nPairs

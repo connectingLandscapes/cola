@@ -277,6 +277,16 @@ def test_lcc_time_limit_and_checkpoint():
     assert kb == 8 and np.array_equal(big, avg)
 
 
+def test_lcc_lattice_no_habitat():
+    """A raster with no habitat gives zero corridors, not a division error."""
+    r, hab = landscape(shape=(30, 35))
+    w = np.zeros(r.shape, dtype=np.float32)
+    for s, shifts in ((2, 4), (2, 1)):
+        avg, k, _ = ls.lcc_lattice(r, w, 10.0, 300.0, 200, 25, s, maxShifts=shifts, seed=1,
+                                   targetError=0.0, verbose=False)
+        assert not avg.any()
+
+
 if __name__ == '__main__':
     failed = 0
     for name, fn in list(globals().items()):

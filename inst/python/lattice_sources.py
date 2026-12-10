@@ -442,6 +442,11 @@ def _lcc_run(r, rows, cols, ws, cross, scale, cellSize, dThreshold, corrToleranc
     return counts, len(pairs)
 
 
+def _ratio(a, b):
+    """a / b, or 0 when b is 0 (a lattice with no habitat has no corridors)."""
+    return a / b if b > 0 else 0.0
+
+
 def _duration(sec):
     """A time in seconds as s, min or h."""
     if sec < 120:
@@ -518,7 +523,7 @@ def lcc_lattice(r, w, cellSize, dThreshold, corrTolerance, nPoints, s,
         if single:
             rows, cols, ws = lattice(w, s)
             counts, nPairs = _lcc_run(r, rows, cols, ws, None,
-                                      nPoints * (nPoints - 1) / max(ws.sum(), 1e-300)**2,
+                                      _ratio(nPoints * (nPoints - 1), ws.sum()**2),
                                       cellSize, dThreshold, corrTolerance, memGB, nThreads)
             where = f'origin ({s // 2}, {s // 2})'
         else:
@@ -526,7 +531,7 @@ def lcc_lattice(r, w, cellSize, dThreshold, corrTolerance, nPoints, s,
             ra, ca, wa = lattice(w, s, *a)
             rb, cb, wb = lattice(w, s, *b)
             rows, cols, ws = np.r_[ra, rb], np.r_[ca, cb], np.r_[wa, wb]
-            scale = nPoints * (nPoints - 1) / (2 * max(wa.sum(), 1e-300) * max(wb.sum(), 1e-300))
+            scale = _ratio(nPoints * (nPoints - 1), 2 * wa.sum() * wb.sum())
             counts, nPairs = _lcc_run(r, rows, cols, ws, len(ra), scale, cellSize,
                                       dThreshold, corrTolerance, memGB, nThreads)
             where = f'origins {a} and {b}'
