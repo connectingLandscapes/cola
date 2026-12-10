@@ -407,9 +407,18 @@ def _lcc_run(r, rows, cols, ws, cross, scale, cellSize, dThreshold, corrToleranc
     return counts, len(pairs)
 
 
+def _duration(sec):
+    """A time in seconds as s, min or h."""
+    if sec < 120:
+        return f'{sec:.0f} s'
+    if sec < 7200:
+        return f'{sec / 60:.0f} min'
+    return f'{sec / 3600:.1f} h'
+
+
 def lcc_lattice(r, w, cellSize, dThreshold, corrTolerance, nPoints, s,
                 targetError=0.04, maxShifts=64, seed=None, reach=None,
-                memGB=8, nThreads=1, verbose=True):
+                memGB=8, nThreads=1, verbose=True, maxHours=None, checkpoint=None):
     """
     Corridor surface from lattices at spacing s, scaled to the expected
     surface of an lcc run with nPoints random points.
@@ -430,6 +439,16 @@ def lcc_lattice(r, w, cellSize, dThreshold, corrTolerance, nPoints, s,
     comparison skips a band of one real reach (reach, map
     units) along the raster edge, where sources beyond the edge are
     missing.
+
+    After the first run the time for maxShifts runs is projected. The
+    change shrinks by about 1 / sqrt(2) per doubling of the runs, so a
+    check whose change is above sqrt(2) x targetError reports that the
+    next doubling is unlikely to converge, with the runs and time the
+    target would likely take. With maxHours, a check that has not
+    converged stops the loop if the next doubling (about the time so far)
+    would end past maxHours from the start. checkpoint(mean, k, change),
+    if given, is called with the running mean at each check, so an
+    interrupted run keeps its last averaged surface.
 
     Returns the mean surface, the number of runs and the last change
     (NaN for a single run).
@@ -464,22 +483,45 @@ def lcc_lattice(r, w, cellSize, dThreshold, corrTolerance, nPoints, s,
             total += counts
             del counts
         k += 1
+        elapsed = time.perf_counter() - tic
         if verbose:
             print(f'Lattice run {k}: {where}, {len(rows):,} sources, {nPairs:,} corridors, '
-                  f'{time.perf_counter() - tic:.1f} s', flush=True)
+                  f'{elapsed:.1f} s', flush=True)
+            if k == 1 and nRuns > 1:
+                print(f'  {nRuns} runs, the most allowed, would take about '
+                      f'{_duration(elapsed * nRuns)}', flush=True)
+        timedOut = False
         if not single and k >= 2 and (k & (k - 1)) == 0:
             # k is a power of 2: compare with the mean at k / 2
-            delta = change(total / k, half / (k // 2), interior)
+            mean = total / k
+            delta = change(mean, half / (k // 2), interior)
             if verbose:
                 print(f'  change from {k // 2} to {k} runs: {100 * delta:.2f}% '
                       f'(stop below {100 * targetError:.2f}%)', flush=True)
+            if checkpoint is not None:
+                checkpoint(mean, k, delta)
+            del mean
             if delta < targetError:
+                break
+            if verbose and 2 * k <= nRuns and delta > np.sqrt(2) * targetError:
+                # Checks fall at powers of 2: the first one past k (delta / target)^2
+                need = 2 ** int(np.ceil(np.log2(k * (delta / max(targetError, 1e-300))**2)))
+                print(f'  the change falls by about 1/sqrt(2) per doubling, so {2 * k} runs '
+                      f'are unlikely to reach the target; it would likely take at least '
+                      f'{need:,} runs (about {_duration(elapsed / k * need)} in all)', flush=True)
+            if maxHours is not None and k < nRuns and 2 * elapsed > maxHours * 3600:
+                timedOut = True
                 break
         if not single and (k & (k - 1)) == 0:
             half = total.copy()
     if verbose and not single:
         if delta < targetError:
             print(f'Converged after {k} lattice runs (change {100 * delta:.2f}%)', flush=True)
+        elif timedOut:
+            print(f'Stopped at {k} lattice runs without converging (change '
+                  f'{100 * delta:.2f}%, target {100 * targetError:.2f}%): {2 * k} runs would '
+                  f'take about {_duration(2 * elapsed)}, past the {maxHours:g} hour limit',
+                  flush=True)
         else:
             print(f'Stopped at {k} lattice runs without converging (change '
                   f'{100 * delta:.2f}%, target {100 * targetError:.2f}%); a finer '

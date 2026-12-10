@@ -1079,6 +1079,7 @@ cdmat_py <- function(
 #' @param target_error Numeric. Lattice mode: runs, each pairing the sources of two lattices with random origins, are averaged until the mean changes by less than this (median relative change per cell) when the number of runs doubles. That change estimates the remaining error of the average, slightly low (0.8 to 0.94 times the true error in tests), so set target_error about 20% below the error you can accept. Default 0.04, for about 5%.
 #' @param max_shifts Numeric. Lattice mode: most lattice runs to average (default 64). 1 runs a single lattice.
 #' @param seed Numeric. Lattice mode: seed for the lattice origins. Default NULL (different each run).
+#' @param max_hours Numeric. Lattice mode: time limit in hours, default NULL (none). After each check of the change, if the target is not met and doubling the runs would end past this limit, the run stops and writes the average so far. At each check the running average (before smoothing) is also written to OUTPUT_checkpoint.tif, so a run that is interrupted keeps its last averaged surface; the file is removed when the run finishes.
 #' @param pyscript Python script location. Default is obtained from `system.file(package = 'cola', 'python/lcc.py')`
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
 #' @param show_result Logical. Print the command line result? Default TRUE
@@ -1105,7 +1106,7 @@ lcc_py <- function(
     backend = 'grid', mem_gb = 8,
     source_mode = 'points', smin = NULL, smax = NULL, issuit = 'Yes',
     npoints = NULL, spacing = 'auto', target_error = 0.04, max_shifts = 64,
-    seed = NULL,
+    seed = NULL, max_hours = NULL,
     dry_run = FALSE,
     show_cml = TRUE, show_result = TRUE){
   # param3 = 25000
@@ -1164,7 +1165,8 @@ lcc_py <- function(
     aargs <- c(aargs, 'lattice', format(smin, scientific=F), format(smax, scientific=F),
                issuit, format(npoints, scientific=F), format(spacing, scientific=F),
                format(target_error, scientific=F), format(max_shifts, scientific=F),
-               ifelse(is.null(seed), 'None', format(seed, scientific=F)))
+               ifelse(is.null(seed), 'None', format(seed, scientific=F)),
+               ifelse(is.null(max_hours), 'None', format(max_hours, scientific=F)))
   }
 
   (cmd_ <- paste0(

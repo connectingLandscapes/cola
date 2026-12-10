@@ -221,6 +221,35 @@ def test_lcc_shifted_runs_converge():
     assert np.array_equal(avg, again)
 
 
+def test_lcc_time_limit_and_checkpoint():
+    """The checkpoint gets the running mean at each check, and a time
+    limit stops at the first check whose next doubling would pass it."""
+    r, hab = landscape(shape=(30, 35))
+    w = ls.habitat_weights(ls.rescale_habitat(hab.copy(), 0, 100), r)
+    N, dThr, tol = 25, 300.0, 200
+    saved = []
+
+    def ck(mean, k, change):
+        saved.append((k, change, mean.copy()))
+    avg, k, delta = ls.lcc_lattice(r, w, 10.0, dThr, tol, N, 2, maxShifts=8, seed=1,
+                                   targetError=0.0, verbose=False, checkpoint=ck)
+    assert k == 8 and [s[0] for s in saved] == [2, 4, 8]
+    assert saved[-1][1] == delta and np.array_equal(saved[-1][2], avg)
+    # Same runs, so the checkpoint at 2 is the mean a 2-run limit gives
+    two, k2, _ = ls.lcc_lattice(r, w, 10.0, dThr, tol, N, 2, maxShifts=2, seed=1,
+                                targetError=0.0, verbose=False)
+    assert k2 == 2 and np.array_equal(saved[0][2], two)
+    # A limit of about a microsecond stops at the first check
+    saved.clear()
+    lim, kl, _ = ls.lcc_lattice(r, w, 10.0, dThr, tol, N, 2, maxShifts=8, seed=1,
+                                targetError=0.0, verbose=False, maxHours=1e-9, checkpoint=ck)
+    assert kl == 2 and np.array_equal(lim, two) and [s[0] for s in saved] == [2]
+    # A generous limit changes nothing
+    big, kb, _ = ls.lcc_lattice(r, w, 10.0, dThr, tol, N, 2, maxShifts=8, seed=1,
+                                targetError=0.0, verbose=False, maxHours=100)
+    assert kb == 8 and np.array_equal(big, avg)
+
+
 if __name__ == '__main__':
     failed = 0
     for name, fn in list(globals().items()):

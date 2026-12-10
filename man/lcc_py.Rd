@@ -26,6 +26,7 @@ lcc_py(
   target_error = 0.04,
   max_shifts = 64,
   seed = NULL,
+  max_hours = NULL,
   dry_run = FALSE,
   show_cml = TRUE,
   show_result = TRUE
@@ -71,6 +72,8 @@ lcc_py(
 \item{max_shifts}{Numeric. Lattice mode: most lattice runs to average (default 64). 1 runs a single lattice.}
 
 \item{seed}{Numeric. Lattice mode: seed for the lattice origins. Default NULL (different each run).}
+
+\item{max_hours}{Numeric. Lattice mode: time limit in hours, default NULL (none). After each check of the change, if the target is not met and doubling the runs would end past this limit, the run stops and writes the average so far. At each check the running average (before smoothing) is also written to OUTPUT_checkpoint.tif, so a run that is interrupted keeps its last averaged surface; the file is removed when the run finishes.}
 
 \item{dry_run}{Logical. Only create the command line and not run it. Default FALSE}
 

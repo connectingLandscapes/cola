@@ -17,6 +17,7 @@ optional 10th argument, a memory budget in GB (default 8).
 
 #%%
 # IMPORTS
+import os
 import sys
 import osgeo
 import cola_functions as cf
@@ -115,7 +116,8 @@ def main() -> None:
                        spacing=sys.argv[16] if len(sys.argv) > 16 else 'auto',
                        targetError=float(sys.argv[17]) if len(sys.argv) > 17 else 0.04,
                        maxShifts=int(sys.argv[18]) if len(sys.argv) > 18 else 64,
-                       seed=int(sys.argv[19]) if len(sys.argv) > 19 and sys.argv[19] != 'None' else None)
+                       seed=int(sys.argv[19]) if len(sys.argv) > 19 and sys.argv[19] != 'None' else None,
+                       maxHours=float(sys.argv[20]) if len(sys.argv) > 20 and sys.argv[20] != 'None' else None)
 
     # Convert gaussian smoother radius to integer
     try:
@@ -266,10 +268,24 @@ def main() -> None:
     if sourceMode == 'lattice':
         # Weighted lattice sources, averaged over shifted lattices and
         # scaled to the expected surface of a run with nPoints random points
+        # At each check of the change, the running mean (before smoothing)
+        # is written to OUTPUT_checkpoint.tif, so an interrupted run keeps
+        # its last averaged surface; it is removed once the output is written.
+        ckFile = str(Path(ofile).with_name(Path(ofile).stem + '_checkpoint.tif'))
+        ckProfile = profile.copy()
+        ckProfile.update(dtype='float32', count=1)
+
+        def checkpoint(mean, k, change):
+            with rio.open(ckFile, 'w', **ckProfile) as dst:
+                dst.write(mean.astype('float32'), 1)
+                dst.update_tags(lattice_runs=k, change=f'{change:.6f}')
+            print(f'  saved the mean of {k} runs to {ckFile}', flush=True)
+
         lccMean, nRuns, delta = ls.lcc_lattice(
             r, w, cSize, dThreshold, corrTolerance, lattice['nPoints'], s,
             targetError=lattice['targetError'], maxShifts=lattice['maxShifts'],
-            seed=lattice['seed'], reach=reach, memGB=memGB, nThreads=nThreads)
+            seed=lattice['seed'], reach=reach, memGB=memGB, nThreads=nThreads,
+            maxHours=lattice['maxHours'], checkpoint=checkpoint)
         dArr = lccMean.astype('float32')
         del lccMean
     elif backend == 'grid':
@@ -394,6 +410,8 @@ def main() -> None:
     
     # Write to file
     cf.arrayToGeoTiff(lccSmooth, ofile, profile)
+    if sourceMode == 'lattice' and os.path.exists(ckFile):
+        os.remove(ckFile)
     
     toc = time.perf_counter()
     print(f"Calculating least cost corridors took {toc - tic:0.4f} seconds", flush=True)
