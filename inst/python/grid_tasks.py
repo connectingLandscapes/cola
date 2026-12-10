@@ -277,18 +277,20 @@ def plan_crk_blocks(rows, cols, margin, shape, nTasks, availBytes):
     return blocks, wins, srcW
 
 
-def plan_pair_blocks(rows, cols, margin, shape, nTasks, nThreads, availBytes):
-    """Blocks of sources for the pair searches, as plan_crk_blocks()."""
+def plan_pair_blocks(rows, cols, margin, shape, nTasks, nThreads, availBytes, n=None):
+    """Blocks of sources for the pair searches, as plan_crk_blocks(); with
+    n, only sources 0..n-1 are searched (two-lattice runs)."""
     srcW = source_window(margin, shape)
     blocks, wins = plan_blocks(rows, cols, margin, shape, nTasks, availBytes,
-                               lambda b, w: pair_need(rows, cols, b, w, srcW, nThreads))
+                               lambda b, w: pair_need(rows, cols, b, w, srcW, nThreads), n)
     return blocks, wins, srcW
 
 
-def plan_blocks(rows, cols, margin, shape, nTasks, availBytes, needOf):
-    """Split sources into kd blocks, about one per task, then split blocks
-    in two until needOf(block, window) fits availBytes."""
-    n = len(rows)
+def plan_blocks(rows, cols, margin, shape, nTasks, availBytes, needOf, n=None):
+    """Split sources (0..n-1; all by default) into kd blocks, about one per
+    task, then split blocks in two until needOf(block, window) fits
+    availBytes."""
+    n = len(rows) if n is None else n
     cap = max(1, -(-n // max(1, nTasks)))
     blocks, wins, needs = gd.split_blocks(rows, cols, np.arange(n), cap, margin, shape,
                                           availBytes, needOf)

@@ -139,8 +139,16 @@ def plan(a):
     blocks, wins, blockRun = [], [], []
     srcW = 0
     for k, run in enumerate(runs):
-        b, w, srcW = gt.plan_pair_blocks(run['rows'], run['cols'], margin, (H, W), a.tasks,
-                                         a.threads, avail)
+        if run.get('cross') is None:
+            b, w, srcW = gt.plan_pair_blocks(run['rows'], run['cols'], margin, (H, W), a.tasks,
+                                             a.threads, avail)
+        else:
+            # Two-lattice run: only pairs with one end in each lattice
+            # count, so only the first lattice is searched
+            # (gd.lcc_cross_pairs_window())
+            mc = gd._margin(gd.cross_pair_dist(a.dist, cSize)[1], cSize)
+            b, w, srcW = gt.plan_pair_blocks(run['rows'], run['cols'], mc, (H, W), a.tasks,
+                                             a.threads, avail, n=run['cross'])
         blocks += b
         wins.append(w)
         blockRun += [k] * len(b)
@@ -208,7 +216,10 @@ def _run_sources(p, k):
 
 def pairs(a):
     """Pairs (i, j), i < j, with 0 < d(i, j) <= dist from i's search, as
-    lcc_pairs() picks them from cost_distance_matrix_window()."""
+    lcc_pairs() picks them from cost_distance_matrix_window(). In
+    two-lattice runs, searches from the first lattice to the second
+    (gd.cross_block_pairs()); pairs just past the threshold are saved for
+    plan-corridors to check from their other end."""
     tic = time.perf_counter()
     p = gt.read_plan(a.workdir, TOOL)
     task = gt.task_index(a.task, len(p['tasks']))
@@ -225,10 +236,16 @@ def pairs(a):
         r0, r1, c0, c1 = p['windows'][b]
         idx = np.array(p['blocks'][b], dtype=np.int64)
         win = gt.read_window(p['resistance'], p['src_nodata'], r0, r1, c0, c1)
-        pr, nTgt = gd.block_pairs(win, r0, c0, rows, cols, idx, p['cell_size'], p['dist'],
-                                  nThreads)
+        cross = p['runs'][k].get('cross')
+        if cross is None:
+            pr, nTgt = gd.block_pairs(win, r0, c0, rows, cols, idx, p['cell_size'], p['dist'],
+                                      nThreads)
+            near = np.zeros((0, 2), dtype=np.int64)
+        else:
+            pr, near, nTgt = gd.cross_block_pairs(win, r0, c0, rows, cols, idx, cross,
+                                                  p['cell_size'], p['dist'], nThreads)
         del win
-        gt._save_atomic(gt.part_path(a.workdir, b, 'pairs'), pairs=pr)
+        gt._save_atomic(gt.part_path(a.workdir, b, 'pairs'), pairs=pr, near=near)
         print(f'Pair block {b}: {len(idx)} source(s), {nTgt} target(s), {len(pr):,} pairs, '
               f'window {r1 - r0} x {c1 - c0}, {time.perf_counter() - tic:.1f} s', flush=True)
     print(f'Task {task} took {time.perf_counter() - tic:.1f} s', flush=True)
@@ -249,10 +266,21 @@ def plan_corridors(a):
     blocks, windows, blockRun, cost, caps = [], [], [], [], []
     nPartners, need, nTotal = 0, 0, 0
     for k, run in enumerate(p['runs']):
-        parts = []
+        parts, near = [np.zeros((0, 2), dtype=np.int64)], [np.zeros((0, 2), dtype=np.int64)]
         for b in np.flatnonzero(np.array(p['block_run']) == k):
             with np.load(gt.part_path(a.workdir, int(b), 'pairs')) as z:
                 parts.append(z['pairs'])
+                if 'near' in z.files:
+                    near.append(z['near'])
+        near = np.concatenate(near).reshape(-1, 2)
+        if len(near):
+            # Pairs just past the threshold from the first lattice's
+            # searches: check them from their other end
+            rows, cols = _run_sources(p, k)
+            parts.append(gd.check_near_pairs(
+                lambda r0, r1, c0, c1: gt.read_window(p['resistance'], p['src_nodata'],
+                                                      r0, r1, c0, c1),
+                p['shape'], rows, cols, near, p['cell_size'], p['dist']))
         pr = np.concatenate(parts).reshape(-1, 2)
         # Sorted by i, then j, as lcc_pairs() gives them
         pr = np.unique(pr, axis=0).astype(np.int64)

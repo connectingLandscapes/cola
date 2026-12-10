@@ -942,6 +942,80 @@ def lcc_pairs_window(r, srcRows, srcCols, cellSize, dThreshold, memGB=8, nThread
     return pairs
 
 
+def cross_pair_dist(dThreshold, cellSize):
+    """
+    Threshold and search bound for cross-group pairs (see
+    lcc_cross_pairs_window()): (thr, maxDist), with maxDist past thr by
+    the rounding bound between the two directions of a path; both inf
+    without a threshold.
+
+    lcc_pairs_window() keeps a pair when either direction's distance is
+    within dThreshold. Edge costs are symmetric, so the two directions
+    differ only by rounding: at most about 2 x (path edges) x 2^-53
+    relative, and a path costs at least cellSize an edge.
+    """
+    thr = dThreshold if dThreshold > 0 else np.inf
+    if not np.isfinite(thr):
+        return thr, np.inf
+    eps = max(1e-12, 4 * (thr / cellSize + 2) * 2.0**-53)
+    return thr, thr * (1 + eps)
+
+
+def cross_block_pairs(win, r0, c0, rows, cols, b, cross, cellSize, dThreshold, nThreads=1):
+    """
+    Searches from block b's sources (all in rows[:cross]) to the sources
+    rows[cross:] inside win, a window of the raster with top left cell
+    (r0, c0) holding each search window of cross_pair_dist()'s maxDist.
+    Returns (pairs, near, number of targets): pairs (i, j) with
+    0 < d(i -> j) <= dThreshold, and near ones, past dThreshold but
+    within maxDist, for check_near_pairs().
+    """
+    rows = np.asarray(rows, dtype=np.int64)
+    cols = np.asarray(cols, dtype=np.int64)
+    b = np.asarray(b, dtype=np.int64)
+    thr, maxDist = cross_pair_dist(dThreshold, cellSize)
+    h, w = win.shape
+    tgt = np.flatnonzero((np.arange(len(rows)) >= cross) & (rows >= r0) & (rows < r0 + h) &
+                         (cols >= c0) & (cols < c0 + w))
+    none = np.zeros((0, 2), dtype=np.int64)
+    if len(tgt) == 0 or len(b) == 0:
+        return none, none, 0
+    D = target_distances_window(win, rows[b] - r0, cols[b] - c0, rows[tgt] - r0,
+                                cols[tgt] - c0, cellSize, maxDist, nThreads)
+    fin = np.isfinite(D)
+    ii, jj = np.nonzero((D > 0) & (D <= thr) & fin)
+    pairs = np.column_stack([b[ii], tgt[jj]]).astype(np.int64)
+    ii, jj = np.nonzero((D > thr) & fin)
+    near = np.column_stack([b[ii], tgt[jj]]).astype(np.int64)
+    return pairs, near, len(tgt)
+
+
+def check_near_pairs(readWindow, shape, rows, cols, near, cellSize, dThreshold, nThreads=1):
+    """
+    The near pairs (i, j) of cross_block_pairs() that are within
+    dThreshold from j's end, searched on the window of dThreshold around
+    j (readWindow(r0, r1, c0, c1) gives that part of the raster).
+    """
+    near = np.asarray(near, dtype=np.int64).reshape(-1, 2)
+    keep = np.zeros(len(near), dtype=bool)
+    thr, _ = cross_pair_dist(dThreshold, cellSize)
+    margin = _margin(thr, cellSize)
+    for j in np.unique(near[:, 1]):
+        sel = np.flatnonzero(near[:, 1] == j)
+        r0, r1, c0, c1 = _block_window(rows, cols, [j], margin, shape)
+        a = near[sel, 0]
+        inside = (rows[a] >= r0) & (rows[a] < r1) & (cols[a] >= c0) & (cols[a] < c1)
+        if not inside.any():
+            continue
+        au, ai = np.unique(a[inside], return_inverse=True)
+        D = target_distances_window(readWindow(r0, r1, c0, c1), rows[[j]] - r0,
+                                    cols[[j]] - c0, rows[au] - r0, cols[au] - c0, cellSize,
+                                    thr, nThreads)
+        d = D[0, ai.ravel()]
+        keep[sel[inside]] = (d > 0) & (d <= thr) & np.isfinite(d)
+    return near[keep]
+
+
 def lcc_cross_pairs_window(r, srcRows, srcCols, cross, cellSize, dThreshold, memGB=8,
                            nThreads=1, verbose=True):
     """
@@ -949,14 +1023,11 @@ def lcc_cross_pairs_window(r, srcRows, srcCols, cross, cellSize, dThreshold, mem
     and the other in srcRows[cross:], found by searching from the first
     group only (half the searches, for two lattices of similar size).
 
-    lcc_pairs_window() keeps a pair when either direction's distance is
-    within dThreshold. Edge costs are symmetric, so the two directions
-    differ only by rounding: at most about 2 x (path edges) x 2^-53
-    relative, and a path costs at least cellSize an edge. A pair the
-    first group finds beyond dThreshold but within that bound is checked
-    with a search from its other end; one beyond the bound cannot be
-    within dThreshold the other way. The pairs are therefore exactly
-    those of lcc_pairs_window(), filtered to the two groups.
+    A pair the first group finds past dThreshold but within the rounding
+    bound of cross_pair_dist() is checked with a search from its other
+    end (check_near_pairs()); one beyond the bound cannot be within
+    dThreshold the other way. The pairs are therefore exactly those of
+    lcc_pairs_window(), filtered to the two groups.
     """
     tic = time.perf_counter()
     rows = np.asarray(srcRows, dtype=np.int64)
@@ -966,12 +1037,7 @@ def lcc_cross_pairs_window(r, srcRows, srcCols, cross, cellSize, dThreshold, mem
         return np.zeros((0, 2), dtype=np.int64)
     r = np.ascontiguousarray(r, dtype=np.float32)
     shape = r.shape
-    thr = dThreshold if dThreshold > 0 else np.inf
-    if np.isfinite(thr):
-        eps = max(1e-12, 4 * (thr / cellSize + 2) * 2.0**-53)
-        maxDist = thr * (1 + eps)
-    else:
-        maxDist = np.inf
+    _, maxDist = cross_pair_dist(dThreshold, cellSize)
     margin = _margin(maxDist, cellSize)
     srcW = source_window(margin, shape)
     nThreads = max(1, int(nThreads))
@@ -994,29 +1060,16 @@ def lcc_cross_pairs_window(r, srcRows, srcCols, cross, cellSize, dThreshold, mem
         raise MemoryError(f'Even one source per pair search block needs '
                           f'{(needs.max() + fixed) / 2**30:.2f} GB, more than the '
                           f'{memGB} GB budget.')
-    second = np.arange(n) >= cross
     found, near = [np.zeros((0, 2), dtype=np.int64)], [np.zeros((0, 2), dtype=np.int64)]
     for b, (r0, r1, c0, c1) in zip(blocks, wins):
-        tgt = np.flatnonzero(second & (rows >= r0) & (rows < r1) & (cols >= c0) & (cols < c1))
-        if len(tgt) == 0:
-            continue
-        D = target_distances_window(r[r0:r1, c0:c1], rows[b] - r0, cols[b] - c0,
-                                    rows[tgt] - r0, cols[tgt] - c0, cellSize, maxDist,
-                                    nThreads)
-        ii, jj = np.nonzero((D > 0) & (D <= thr) & np.isfinite(D))
-        found.append(np.column_stack([b[ii], tgt[jj]]))
-        ii, jj = np.nonzero((D > thr) & np.isfinite(D))
-        near.append(np.column_stack([b[ii], tgt[jj]]))
-        del D
+        pr, nr, _ = cross_block_pairs(r[r0:r1, c0:c1], r0, c0, rows, cols, b, cross, cellSize,
+                                      dThreshold, nThreads)
+        found.append(pr)
+        near.append(nr)
     near = np.concatenate(near)
     if len(near):
-        # Check pairs just beyond the threshold from their other end
-        bu, bi = np.unique(near[:, 1], return_inverse=True)
-        au, ai = np.unique(near[:, 0], return_inverse=True)
-        D = target_distances_window(r, rows[bu], cols[bu], rows[au], cols[au], cellSize,
-                                    thr, nThreads)
-        d = D[bi.ravel(), ai.ravel()]
-        found.append(near[(d > 0) & (d <= thr) & np.isfinite(d)])
+        found.append(check_near_pairs(lambda r0, r1, c0, c1: r[r0:r1, c0:c1], shape, rows,
+                                      cols, near, cellSize, dThreshold, nThreads))
     pairs = np.unique(np.concatenate(found), axis=0).reshape(-1, 2).astype(np.int64)
     if verbose:
         print(f'Pair searches ({len(blocks)} block(s), {len(near)} pair(s) checked both ways) '
