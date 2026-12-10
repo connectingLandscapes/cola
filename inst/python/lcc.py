@@ -6,6 +6,12 @@ Runs all source points at the same time with no initial distance
 threshold. This can produce large arrays so isn't as memory
 safe but is much faster than iterating through each source
 point.
+The optional 9th argument picks the cost distance backend:
+'grid' (default) runs bounded Dijkstra directly on the raster
+(grid_dijkstra.py); 'networkit' uses the original Networkit graph.
+With 'grid', corridors are built in blocks of nearby source points,
+each on a window of the raster, so that peak memory stays within the
+optional 10th argument, a memory budget in GB (default 8).
 @author: pj276
 """
 
@@ -14,6 +20,7 @@ point.
 import sys
 import osgeo
 import cola_functions as cf
+import grid_dijkstra as gd
 import networkit as nk
 import rasterio as rio
 #from rasterio.crs import CRS
@@ -64,6 +71,20 @@ def main() -> None:
     # User provided CRS if using ascii or other file without projection info
     # Provide as epsg or esri string e.g. "ESRI:102028"
     upCRS = sys.argv[8] # Default None
+
+    # Cost distance backend (optional). 'grid' (default) runs bounded
+    # Dijkstra directly on the raster; 'networkit' builds a graph and
+    # runs Networkit SPSP. Both give the same corridors.
+    backend = sys.argv[9] if len(sys.argv) > 9 else 'grid'
+    if backend not in ('grid', 'networkit'):
+        raise Exception('Backend should be grid or networkit.')
+
+    # Memory budget in GB for the grid backend (optional)
+    memGB = sys.argv[10] if len(sys.argv) > 10 else 8
+    try:
+        memGB = float(memGB)
+    except ValueError:
+        raise Exception('Memory budget must be a number (GB).')
     
     # Convert distance threshold to float or integer
     try:
@@ -134,20 +155,25 @@ def main() -> None:
     cSize = profile['transform'][0]
     
     #%%
-    # Create edges, nodeids, and mapping between old and new nodeids
-    # from resistance grid
-    edges, nodeids, idmap = cf.generate_edges(r, cSize)
-    print('Generated edges')
+    if backend == 'grid':
+        # The grid search works on raster windows directly; no graph
+        # or node numbering is needed.
+        print('Number of nodes: ' + str(np.count_nonzero(r >= 1)))
+    else:
+        # Create edges, nodeids, and mapping between old and new nodeids
+        # from resistance grid
+        edges, nodeids, idmap = cf.generate_edges(r, cSize)
+        print('Generated edges')
 
-    # Create graph (nodes only)
-    nkG = nk.Graph(len(idmap), weighted=True)
-    # Add edges to graph
-    for i in edges:
-        nkG.addEdge(i[0], i[1], w=i[2], addMissing=False, checkMultiEdge=False)
-    print('Created graph')
-    print('Number of nodes: ' + str(nkG.numberOfNodes()))
-    print('Number of edges: ' + str(nkG.numberOfEdges()))
-    del edges
+        # Create graph (nodes only)
+        nkG = nk.Graph(len(idmap), weighted=True)
+        # Add edges to graph
+        for i in edges:
+            nkG.addEdge(i[0], i[1], w=i[2], addMissing=False, checkMultiEdge=False)
+        print('Created graph')
+        print('Number of nodes: ' + str(nkG.numberOfNodes()))
+        print('Number of edges: ' + str(nkG.numberOfEdges()))
+        del edges
 
     #%%
     # Get sources as networkit node ids
@@ -186,76 +212,100 @@ def main() -> None:
                 print('Ignoring ' + str(nPts - len(cinds)) + " source point(s) with no data values.", flush=True)
             # Get unique indices
             cinds = np.unique(cinds,axis=0)
-            # Convert to list
-            sources = [(i[0]*r.shape[1])+i[1] for i in cinds]
-            # Convert to networkit nodeids
-            sources = [idmap[n] for n in sources]
+            if backend == 'grid':
+                # Raster rows and columns of the sources
+                srcRows = np.asarray(cinds[:,0], dtype=np.int64)
+                srcCols = np.asarray(cinds[:,1], dtype=np.int64)
+                sources = list(range(len(cinds)))
+            else:
+                # Convert to list
+                sources = [(i[0]*r.shape[1])+i[1] for i in cinds]
+                # Convert to networkit nodeids
+                sources = [idmap[n] for n in sources]
             print("Number of valid sources = " + str(len(sources)), flush=True)
 
     #%%
-    # Calculate shortest path distance from each source to
-    # every other source
-    spspDist = nk.distance.SPSP(nkG, sources, sources)
-    spspDist.run()
-    ccList = spspDist.getDistances()
-    
-    #%%
-    # If threshold > 0, apply threshold
-    if dThreshold > 0:
+    if backend == 'grid':
+        # Pairs within the threshold, as the networkit branch picks them.
+        # Sources are searched in blocks of nearby sources, each search
+        # on a window of dThreshold around its source, keeping only
+        # distances to sources in the block's window (no sources x
+        # sources matrix).
+        reOrder = gd.lcc_pairs_window(r, srcRows, srcCols, cSize, dThreshold,
+                                      memGB=memGB, nThreads=nThreads)
+        if len(reOrder) == 0:
+            raise Exception('No source points are within the threshold distance. You may want to increase the distance threshold.')
+        print("Calculating " + str(len(reOrder)) + " corridors", flush=True)
+        # Corridor counts, in blocks of nearby sources that fit memGB
+        lccCounts = gd.lcc_grid(r, srcRows, srcCols, reOrder, cSize, dThreshold,
+                                corrTolerance, memGB=memGB, nThreads=nThreads)
+        dArr = lccCounts.astype('float32')
+        del lccCounts
+    else:
+        # Calculate shortest path distance from each source to
+        # every other source
+        spspDist = nk.distance.SPSP(nkG, sources, sources)
+        spspDist.run()
+        ccList = spspDist.getDistances()
+
+        #%%
         # Get nodes that are less than the threshold distance from the target node
+        # (with no threshold, every reachable node; Networkit gives
+        # unreachable nodes the max float 64 value)
         thList = []
         for lst in ccList:
-            thList.append([i for i,j in enumerate(lst) if (j <= dThreshold) and (j > 0)])
+            if dThreshold > 0:
+                thList.append([i for i,j in enumerate(lst) if (j <= dThreshold) and (j > 0)])
+            else:
+                thList.append([i for i,j in enumerate(lst) if (j > 0) and (j < np.finfo(np.float64).max)])
         # Need to iterate through sublists to check if there are any point pairs
         # within the threshold distance.
         if np.max([len(i) for i in thList]) == 0:
             raise Exception('No source points are within the threshold distance. You may want to increase the distance threshold.')
-    else:
-        thList = lst
 
-    #%%
-    # Get unique source target pairs
-    reOrder = cf.sourceTargetPairs(list(range(len(thList))), thList)
-    
-    #%%
-    # Calculate shortest path distance from each source to every
-    # cell in the landscape (slightly different than above spsp calcs)
-    spspDist = nk.distance.SPSP(nkG, sources)
-    spspDist.run()
-    ccArr = spspDist.getDistances(asarray=True)
-    # Networkit gives inaccessible nodes the max float 64 value.
-    # Set these to nan.
-    ccArr[ccArr == np.finfo(np.float64).max] = np.nan
-    
-    #%%
-    # Iterate through target nodes and calculate paths to nodes within the threshold distance
-    # plus the tolerance
-    print("Calculating " + str(len(reOrder)) + " corridors", flush=True)
-    # Create zeros array to hold corridor sums
-    lccSum = np.zeros((ccArr.shape[1],))
-    # Iterate through source target pairs and calculate distances
-    for i in reOrder:
-        source = i[0]
-        target = i[1]
-        # Get conditional minimum transit cost
-        lcc = ccArr[source,:]+ccArr[target,:]
-        # Set any inf values to nan
-        lcc[np.isinf(lcc)] = np.nan
-        # Get least cost path value
-        lcpVal = np.nanmin(lcc)
-        # Convert to 0/1 corridor
-        lcc = np.where(lcc <= lcpVal + corrTolerance + 0.001, 1, 0)
-        lcc[np.isnan(lcc)] = 0
-        lccSum = lcc + lccSum
-    del ccList
-    
-    # Create 1D zeros array to hold lcc values
-    dArr = np.zeros([r.shape[0]*r.shape[1]], 'float32')
-    # Update with kernel values
-    dArr[nodeids] = lccSum
-    #del ccArr
-    # Reshape into rectangular array
-    dArr = dArr.reshape(r.shape[0],r.shape[1])
+        #%%
+        # Get unique source target pairs
+        reOrder = cf.sourceTargetPairs(list(range(len(thList))), thList)
+
+        #%%
+        # Calculate shortest path distance from each source to every
+        # cell in the landscape (slightly different than above spsp calcs)
+        spspDist = nk.distance.SPSP(nkG, sources)
+        spspDist.run()
+        ccArr = spspDist.getDistances(asarray=True)
+        # Networkit gives inaccessible nodes the max float 64 value.
+        # Set these to nan.
+        ccArr[ccArr == np.finfo(np.float64).max] = np.nan
+
+        #%%
+        # Iterate through target nodes and calculate paths to nodes within the threshold distance
+        # plus the tolerance
+        print("Calculating " + str(len(reOrder)) + " corridors", flush=True)
+        # Create zeros array to hold corridor sums
+        lccSum = np.zeros((ccArr.shape[1],))
+        # Iterate through source target pairs and calculate distances
+        for i in reOrder:
+            source = i[0]
+            target = i[1]
+            # Get conditional minimum transit cost
+            lcc = ccArr[source,:]+ccArr[target,:]
+            # Set any inf values to nan
+            lcc[np.isinf(lcc)] = np.nan
+            # Get least cost path value
+            lcpVal = np.nanmin(lcc)
+            # Convert to 0/1 corridor
+            lcc = np.where(lcc <= lcpVal + corrTolerance + 0.001, 1, 0)
+            lcc[np.isnan(lcc)] = 0
+            lccSum = lcc + lccSum
+        del ccList
+
+        # Create 1D zeros array to hold lcc values
+        dArr = np.zeros([r.shape[0]*r.shape[1]], 'float32')
+        # Update with kernel values
+        dArr[nodeids] = lccSum
+        #del ccArr
+        # Reshape into rectangular array
+        dArr = dArr.reshape(r.shape[0],r.shape[1])
 
     #%%
     # Use gaussian filter to smooth least cost values

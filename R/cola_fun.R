@@ -960,6 +960,7 @@ points_py <- function(
 #' @param maxdist Numeric. Max. dispersal distance in cost units. This is the maximum distance to consider when calculating kernels and should correspond to the maximum dispersal distance of the focal species. Values greater than this will be converted to 0 before summing kernels. For example, if the maximum dispersal distance of the focal species is 10 km, set this value to 10000.
 #' @param ncores Numeric. Number of cores. Number of CPU cores to run the analysis
 #' @param crs String. Projection string. String. Projection information in the case the input raster 'intif' has no spatial projection. Provide it as EPSG or ESRI string e.g. "ESRI:102028". Default value is ‘None’.
+#' @param backend String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.
 #' @param intif String.
 #' @param py Python executable location
 #' @param pyscript Python script location
@@ -986,6 +987,7 @@ cdmat_py <- function(
     maxdist,
     ncores = Sys.getenv("COLA_NCORES"),
     crs = 'None',
+    backend = 'grid',
     dry_run = FALSE,
     show_cml = TRUE, show_result = TRUE){
   # maxdist = 100000
@@ -1014,7 +1016,8 @@ cdmat_py <- function(
     quotepath(outcsv),
     format(maxdist, scientific=F),
     ncores,
-    crs
+    crs,
+    backend
     )
 
   # (cmd_cdmat <- paste0(
@@ -1066,6 +1069,8 @@ cdmat_py <- function(
 #' @param ncores Numeric. Number of cores. Number of CPU cores to run the analysis
 #' @param crs String. Projection string. String. Projection information in the case the input raster 'intif' has no spatial projection. Provide it as EPSG or ESRI string e.g. "ESRI:102028". Default value is ‘None’.
 #' @param py Python executable location. Default is obtained from `Sys.getenv("COLA_PYTHON_PATH")`
+#' @param backend String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.
+#' @param mem_gb Numeric. Memory budget in GB for the 'grid' backend (default 8). Corridors are built in blocks of nearby source points, each on a window of the raster, sized to fit this budget. Smaller values use less memory but may take longer. Results do not depend on it.
 #' @param pyscript Python script location. Default is obtained from `system.file(package = 'cola', 'python/lcc.py')`
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
 #' @param show_result Logical. Print the command line result? Default TRUE
@@ -1089,6 +1094,7 @@ lcc_py <- function(
     inshp, intif, outtif,
     maxdist, smooth, tolerance,
     ncores = as.numeric(Sys.getenv('COLA_NCORES')), crs = 'None',
+    backend = 'grid', mem_gb = 8,
     dry_run = FALSE,
     show_cml = TRUE, show_result = TRUE){
   # param3 = 25000
@@ -1129,7 +1135,6 @@ lcc_py <- function(
   ### Create CMD
   aargs <- c( # script, then all
     adaptFilePath(pyscript),
-    quotepath(pyscript),
     quotepath(inshp),
     quotepath(intif),
     quotepath(outtif),
@@ -1137,7 +1142,9 @@ lcc_py <- function(
     format(smooth, scientific=F),
     format(tolerance, scientific=F),
     format(ncores, scientific=F),
-    crs)
+    crs,
+    backend,
+    format(mem_gb, scientific=F))
 
   (cmd_ <- paste0(
     adaptFilePath(py), ' ', paste(aargs, collapse = ' '), collapse = ''))
@@ -2039,6 +2046,8 @@ lccZarrB_py <- function(inshp, intif, outtif,
 #' @param ncores Numeric. Number of cores. Number of CPU cores to run the analysis
 #' @param crs String. Projection string. String. Projection information in the case the input raster 'intif' has no spatial projection. Provide it as EPSG or ESRI string e.g. "ESRI:102028". Default value is ‘None’.
 #' @param py Python executable location. Default is obtained from `Sys.getenv("COLA_PYTHON_PATH")`
+#' @param backend String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.
+#' @param mem_gb Numeric. Memory budget in GB for the 'grid' backend (default 8). Each source point is searched only on a window of the raster around it, and points are run in groups sized to fit this budget. Smaller values use less memory but may take longer.
 #' @param pyscript Python script location. Default is obtained from `system.file(package = 'cola', 'python/lcc_joblib.py')`
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
 #' @param show_result Logical. Print the command line result? Default TRUE
@@ -2061,6 +2070,7 @@ crk_py <- function(inshp, intif, outtif,
                    maxdist, shape, transform = 'no', volume,
                    ncores = as.numeric(Sys.getenv('COLA_NCORES')),
                    crs = 'None',
+                   backend = 'grid', mem_gb = 8,
                    py = Sys.getenv("COLA_PYTHON_PATH"),
                    pyscript = system.file(package = 'cola', 'python/crk.py'),
                    dry_run = FALSE,
@@ -2100,7 +2110,9 @@ crk_py <- function(inshp, intif, outtif,
     transform,  #
     format(volume, scientific=F), # [6] kernel volume
     format(ncores, scientific=F), # [7] cores
-    crs
+    crs,
+    backend,
+    format(mem_gb, scientific=F)
     )
 
   # (cmd_crk <- paste0(
@@ -2132,7 +2144,7 @@ crk_py <- function(inshp, intif, outtif,
     logname <- paste0(tools::file_path_sans_ext(outtif), '.metadata')
     metaFile <- c(inshp = inshp, intif = intif, outtif = outtif, maxdist = maxdist,
                   shape = shape, transform = transform, volume = volume,
-                  ncores = ncores, crs = crs,
+                  ncores = ncores, crs = crs, backend = backend,
                   log = paste0(intCMD, collapse = ' - '),
                   done = ifelse(file.exists(outtif), 'yes', 'no'))
     utils::write.table(metaFile, logname )
@@ -3491,6 +3503,9 @@ localPoints2ee_py <- function(
 #' @param estimate_only Logical. Only print the cost estimate. Default FALSE
 #' @param keep_intermediate Logical. Keep the annual, merged and gap-filled assets in
 #' [BASE_FOLDER]/temp instead of deleting each once used (uses GEE storage). Default FALSE
+#' @param working_dir String. Local folder for the EECU log
+#' (eecu_export_[SPECIES]_modis_[SCALE]m_[TARGET_YEAR].csv, each task's measured cost).
+#' NULL writes it to R's working directory. Skip spaces.
 #' @param min_year,max_year,crs No longer used (CRS is fixed to EPSG:4326; years
 #' are checked against the data coverage). Accepted and ignored.
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
@@ -3517,6 +3532,7 @@ sdm_modis_export_py <- function(py = Sys.getenv("COLA_PYTHON_PATH"),
                          range_asset,
                          estimate_only = FALSE,
                          keep_intermediate = FALSE,
+                         working_dir = NULL,
                          min_year = NULL, max_year = NULL, crs = NULL,
                          show_cml = TRUE, show_result = TRUE,
                          dry_run = FALSE){
@@ -3547,7 +3563,8 @@ sdm_modis_export_py <- function(py = Sys.getenv("COLA_PYTHON_PATH"),
              '--gee_assets', gee_assets,
              '--range_asset', range_asset,
              if (isTRUE(estimate_only)) '--estimate_only',
-             if (isTRUE(keep_intermediate)) '--keep_intermediate')
+             if (isTRUE(keep_intermediate)) '--keep_intermediate',
+             if (!is.null(working_dir)) c('--working_dir', working_dir))
 
   ### Create CMD
   (cmd_ <- paste0(quotepath(py), ' ', quotepath(pyscript), ' ',
@@ -3749,6 +3766,20 @@ sdm_extract_py <- function(
 #' @param scale Integer. Must match extraction; NULL for the source's native resolution.
 #' @param imp_thresh Float. Relative importance threshold for feature pruning. Default is 0.10
 #' @param categorical_threshold Integer. Max unique values to treat a variable as categorical. Default is 20
+#' @param cv_folds Integer. Folds for spatially blocked cross-validation of the final model
+#' (reporting only; 0 skips it, and then held-out importance too). Default 5
+#' @param cv_block_km Numeric. Block size (km) for the near-data blocked CV. Default 100;
+#' fitting warns if the CV residuals stay spatially correlated beyond it
+#' @param range_asset String. EE path of the polygon the model will map (pass the same
+#' one as to sdm_prediction_py()). Used for a second, map-representative blocked CV
+#' whose block size matches how far map locations are from training points. NULL uses
+#' [GEE_ASSETS]/[SPECIES]_iucn_range; if that does not exist the step is skipped.
+#' @param nested_cv Logical. Also run nested blocked CV, which re-runs variable selection
+#' inside each fold: the honest accuracy estimate, but fitting takes about cv_folds times
+#' longer. Reporting only. Default FALSE
+#' @param cost_tiebreak Logical. Among highly correlated candidate predictors keep the one
+#' cheapest to predict in GEE (MODIS: finer kernel scales). FALSE reproduces models fitted
+#' before 2026-11-30. Default TRUE
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
 #' @param show_result Logical. Print the command line result? Default TRUE
 #' @param dry_run Logical. Only create the command line and not run it. Default FALSE
@@ -3764,6 +3795,13 @@ sdm_extract_py <- function(
 #' OUTPUT_FEATURES = [WORKING_DIR]/[MODEL_ID]_selected_features.csv
 #' OUTPUT_SIZING   = [WORKING_DIR]/[MODEL_ID]_rf_sizing.csv
 #' OUTPUT_SUMMARY  = [WORKING_DIR]/[MODEL_ID]_rf_summary.csv
+#' OUTPUT_IMPORTANCE = [WORKING_DIR]/[MODEL_ID]_rf_importance.csv (one row per predictor:
+#'   readable label, unit, theme, held-out importance share, effect shape)
+#' OUTPUT_IMP_GROUPS = [WORKING_DIR]/[MODEL_ID]_importance_groups.csv (by theme, scale, variable)
+#' OUTPUT_ALE      = [WORKING_DIR]/[MODEL_ID]_ale.csv and _ale.png (effect curves)
+#' OUTPUT_CV       = [WORKING_DIR]/[MODEL_ID]_cv_predictions.csv (train/test folds and
+#'   held-out predictions, near-data and map-representative)
+#' OUTPUT_NESTED_FEATURES = [WORKING_DIR]/[MODEL_ID]_nested_cv_features.csv (nested_cv only)
 #' @author Ivan Gonzalez <ig299@@nau.edu>
 #' @author Patrick Jantz <Patrick.Jantz@@gmail.com>
 #' @export
@@ -3783,6 +3821,11 @@ sdm_model_fitting_py <- function(
     scale = NULL,
     imp_thresh = 0.1,
     categorical_threshold = 20,
+    cv_folds = 5,
+    cv_block_km = 100,
+    range_asset = NULL,
+    nested_cv = FALSE,
+    cost_tiebreak = TRUE,
     overwrite = FALSE,
     show_cml = TRUE, show_result = TRUE,
     dry_run = FALSE){
@@ -3809,6 +3852,11 @@ sdm_model_fitting_py <- function(
     if (!is.null(scale)) c('--scale', scale),
     '--imp_thresh', imp_thresh,
     '--categorical_threshold', categorical_threshold,
+    '--cv_folds', cv_folds,
+    '--cv_block_km', cv_block_km,
+    if (!is.null(range_asset)) c('--range_asset', range_asset),
+    if (isTRUE(nested_cv)) '--nested_cv',
+    if (!isTRUE(cost_tiebreak)) '--no_cost_tiebreak',
     if (isTRUE(overwrite)) '--overwrite'
   )
 
@@ -3894,6 +3942,9 @@ sdm_model_fitting_py <- function(
 #' @param use_exported_metrics Logical. Read exported MODIS metric tiles instead
 #' of computing them in memory. Default FALSE
 #' @param estimate_only Logical. Only print the cost estimate. Default FALSE
+#' @param working_dir String. Local folder for the EECU log
+#' (eecu_prediction_[MODEL_ID]_[TARGET_YEAR].csv, each task's measured cost).
+#' NULL writes it to R's working directory. Skip spaces.
 #' @param crs,scale,min_year,max_year No longer used (source and scale come from
 #' the model; CRS is fixed). Accepted and ignored.
 #' @param gee_plot_code Logical. Print the code to visualize the final raster in Google Earth Engine? Default TRUE
@@ -3919,6 +3970,7 @@ sdm_prediction_py <- function(
     max_concurrent = 3,
     tile_degrees = NULL,
     estimate_only = FALSE,
+    working_dir = NULL,
     crs = NULL, scale = NULL,
     min_year = NULL, max_year = NULL,
     show_cml = TRUE, show_result = TRUE,
@@ -3949,7 +4001,8 @@ sdm_prediction_py <- function(
     '--gee_assets', gee_assets,
     '--range_asset', range_asset,
     if (isTRUE(use_exported_metrics)) '--use_exported_metrics',
-    if (isTRUE(estimate_only)) '--estimate_only')
+    if (isTRUE(estimate_only)) '--estimate_only',
+    if (!is.null(working_dir)) c('--working_dir', working_dir))
 
   (cmd_ <- paste0(
     adaptFilePath(py), ' ', paste(aargs, collapse = ' '), collapse = ''))

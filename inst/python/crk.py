@@ -6,6 +6,13 @@ Runs all source points at the same time with no initial distance
 threshold. This can produce large arrays so isn't as memory
 safe but is much faster than iterating through each source
 point.
+The optional 10th argument picks the cost distance backend:
+'grid' (default) runs bounded Dijkstra directly on the raster
+(grid_dijkstra.py), summing kernels without storing distance
+arrays; 'networkit' uses the original Networkit graph and SPSP.
+With 'grid', each source is searched only on a window of its kernel
+radius, and sources run in tiles sized so that peak memory stays within
+the optional 11th argument, a memory budget in GB (default 8).
 @author: pj276
 """
 
@@ -14,6 +21,7 @@ point.
 import sys
 import osgeo
 import cola_functions as cf
+import grid_dijkstra as gd
 import networkit as nk
 import rasterio as rio
 from rasterio.crs import CRS
@@ -57,6 +65,20 @@ def main() -> None:
     # User provided CRS if using ascii or other file without projection info
     # Provide as epsg or esri string e.g. "ESRI:102028"
     upCRS = sys.argv[9] # Default None
+
+    # Cost distance backend (optional). 'grid' (default) runs bounded
+    # Dijkstra directly on the raster; 'networkit' builds a graph and
+    # runs Networkit SPSP. Both give the same kernels.
+    backend = sys.argv[10] if len(sys.argv) > 10 else 'grid'
+    if backend not in ('grid', 'networkit'):
+        raise Exception('Backend should be grid or networkit.')
+
+    # Memory budget in GB for the grid backend (optional)
+    memGB = sys.argv[11] if len(sys.argv) > 11 else 8
+    try:
+        memGB = float(memGB)
+    except ValueError:
+        raise Exception('Memory budget must be a number (GB).')
 
     # Convert kernel volume to float or integer
     try:
@@ -125,20 +147,25 @@ def main() -> None:
     cSize = profile['transform'][0]
     
     #%%
-    # Create edges, nodeids, and mapping between old and new nodeids
-    # from resistance grid
-    edges, nodeids, idmap = cf.generate_edges(r, cSize)
-    print('Generated edges')
+    if backend == 'grid':
+        # The grid search works on raster windows directly; no graph
+        # or node numbering is needed.
+        print('Number of nodes: ' + str(np.count_nonzero(r >= 1)))
+    else:
+        # Create edges, nodeids, and mapping between old and new nodeids
+        # from resistance grid
+        edges, nodeids, idmap = cf.generate_edges(r, cSize)
+        print('Generated edges')
 
-    # Create graph (nodes only)
-    nkG = nk.Graph(len(idmap), weighted=True)
-    # Add edges to graph
-    for i in edges:
-        nkG.addEdge(i[0], i[1], w=i[2], addMissing=False, checkMultiEdge=False)
-    print('Created graph')
-    print('Number of nodes: ' + str(nkG.numberOfNodes()))
-    print('Number of edges: ' + str(nkG.numberOfEdges()))
-    del edges
+        # Create graph (nodes only)
+        nkG = nk.Graph(len(idmap), weighted=True)
+        # Add edges to graph
+        for i in edges:
+            nkG.addEdge(i[0], i[1], w=i[2], addMissing=False, checkMultiEdge=False)
+        print('Created graph')
+        print('Number of nodes: ' + str(nkG.numberOfNodes()))
+        print('Number of edges: ' + str(nkG.numberOfEdges()))
+        del edges
     
     #%%
     # Get sources as networkit node ids
@@ -177,82 +204,96 @@ def main() -> None:
                 print('Ignoring ' + str(nPts - len(cinds)) + " source point(s) with no data values.", flush=True)
             # Get unique indices
             cinds = np.unique(cinds,axis=0)
-            # Convert to list
-            sources = [(i[0]*r.shape[1])+i[1] for i in cinds]
-            # Convert to networkit nodeids
-            sources = [idmap[n] for n in sources]
+            if backend == 'grid':
+                # Raster rows and columns of the sources
+                srcRows = np.asarray(cinds[:,0], dtype=np.int64)
+                srcCols = np.asarray(cinds[:,1], dtype=np.int64)
+                sources = list(range(len(cinds)))
+            else:
+                # Convert to list
+                sources = [(i[0]*r.shape[1])+i[1] for i in cinds]
+                # Convert to networkit nodeids
+                sources = [idmap[n] for n in sources]
             print("Number of valid sources = " + str(len(sources)), flush=True)
 
 
-    # Calculate shortest path distance from each source to every
-    # cell in the landscape
-    spspDist = nk.distance.SPSP(nkG, sources)
-    spspDist.run()
-    ccArr = spspDist.getDistances(asarray=True)
-    # Networkit gives inaccessible nodes the max float 64 value.
-    # Set these to nan.
-    ccArr[ccArr == np.finfo(np.float64).max] = np.nan
+    if backend == 'grid':
+        # Bounded Dijkstra on raster windows; kernels are summed as each
+        # source is searched, so no distance array is stored
+        ksum = gd.crk_windowed(r, srcRows, srcCols, cSize, dThreshold, tForm,
+                               tkv=tkv, kvol=kvol, memGB=memGB, nThreads=nThreads)
+        dArr = ksum.astype('float32')
+        del ksum
+    else:
+        # Calculate shortest path distance from each source to every
+        # cell in the landscape
+        spspDist = nk.distance.SPSP(nkG, sources)
+        spspDist.run()
+        ccArr = spspDist.getDistances(asarray=True)
+        # Networkit gives inaccessible nodes the max float 64 value.
+        # Set these to nan.
+        ccArr[ccArr == np.finfo(np.float64).max] = np.nan
     
-    # Transform distances
-    if tForm == 'linear':
-        # Linear transform of distances
-        ccArr = 1 - (1/dThreshold) * ccArr        
-        # Convert negative values  to 0. (These are beyond the threshold)
-        ccArr[ccArr < 0] = 0
-        # Set nan to 0
-        ccArr[np.isnan(ccArr)] = 0
-    elif tForm == 'inverse':
-        # Inverse transform of distances
-        ccArr = 1/(ccArr + 1)
-        # Convert values beyond the distance threshold to 0
-        ccArr[ccArr < 1/(dThreshold + 1)] = 0
-        # Set nan to 0
-        ccArr[np.isnan(ccArr)] = 0
-    elif tForm == 'inversesquare':
-        # Inverse transform of distances
-        ccArr = 1/(ccArr**2 + 1)
-        # Convert values beyond the distance threshold to 0
-        ccArr[ccArr < 1/(dThreshold + 1)] = 0
-        # Set nan to 0
-        ccArr[np.isnan(ccArr)] = 0
-    elif tForm == 'gaussian':
-        dispScale = dThreshold/4
-        ccArr = np.exp(-1*((ccArr**2)/(2*(dispScale**2))))
-        # Set values beyond the distance threshold to 0
-        ccArr[ccArr < np.exp(-1*((dThreshold**2)/(2*(dispScale**2))))] = 0
-        # Set nan to 0
-        ccArr[np.isnan(ccArr)] = 0
+        # Transform distances
+        if tForm == 'linear':
+            # Linear transform of distances
+            ccArr = 1 - (1/dThreshold) * ccArr        
+            # Convert negative values  to 0. (These are beyond the threshold)
+            ccArr[ccArr < 0] = 0
+            # Set nan to 0
+            ccArr[np.isnan(ccArr)] = 0
+        elif tForm == 'inverse':
+            # Inverse transform of distances
+            ccArr = 1/(ccArr + 1)
+            # Convert values beyond the distance threshold to 0
+            ccArr[ccArr < 1/(dThreshold + 1)] = 0
+            # Set nan to 0
+            ccArr[np.isnan(ccArr)] = 0
+        elif tForm == 'inversesquare':
+            # Inverse transform of distances
+            ccArr = 1/(ccArr**2 + 1)
+            # Convert values beyond the distance threshold to 0
+            ccArr[ccArr < 1/(dThreshold + 1)] = 0
+            # Set nan to 0
+            ccArr[np.isnan(ccArr)] = 0
+        elif tForm == 'gaussian':
+            dispScale = dThreshold/4
+            ccArr = np.exp(-1*((ccArr**2)/(2*(dispScale**2))))
+            # Set values beyond the distance threshold to 0
+            ccArr[ccArr < np.exp(-1*((dThreshold**2)/(2*(dispScale**2))))] = 0
+            # Set nan to 0
+            ccArr[np.isnan(ccArr)] = 0
     
-    # Transform kernel volume?
-    # From UNICOR help guide
-    # When „const_kernel_vol‟ is False, then the „kernel_volume‟ parameter
-    # is used on the transformed kernel resistant distance following
-    # „kernal_volume‟ * 3/(math.pi*kernel  resistant distances^2).
-    # When „const_kernel_vol‟ is True, then no volume transformation is applied.
-    # **I think the UNICOR help on this might be reversed because this is the code
-	#	if const_kernal_vol:		
-    #        vol_const = vol_constant * 3/(math.pi*edge_dist**2)
-    #    else:
-    #        vol_const = 1.
-    if tkv == "yes":
-        vol_const = kvol * 3/(np.pi*dThreshold**2)
-        ccArr = ccArr*vol_const      
+        # Transform kernel volume?
+        # From UNICOR help guide
+        # When „const_kernel_vol‟ is False, then the „kernel_volume‟ parameter
+        # is used on the transformed kernel resistant distance following
+        # „kernal_volume‟ * 3/(math.pi*kernel  resistant distances^2).
+        # When „const_kernel_vol‟ is True, then no volume transformation is applied.
+        # **I think the UNICOR help on this might be reversed because this is the code
+    	#	if const_kernal_vol:		
+        #        vol_const = vol_constant * 3/(math.pi*edge_dist**2)
+        #    else:
+        #        vol_const = 1.
+        if tkv == "yes":
+            vol_const = kvol * 3/(np.pi*dThreshold**2)
+            ccArr = ccArr*vol_const      
 
-    # Multiply if kernel volume not 1
-    #if kvol > 1:
-    #    ccArr = ccArr*(kvol * 3/(np.pi*dThreshold**2))
-    #elif kvol < 1:
-    #    raise Exception('Kernel volume should be >= 1.')
+        # Multiply if kernel volume not 1
+        #if kvol > 1:
+        #    ccArr = ccArr*(kvol * 3/(np.pi*dThreshold**2))
+        #elif kvol < 1:
+        #    raise Exception('Kernel volume should be >= 1.')
     
-    # Sum kernels
-    ccArr = np.sum(ccArr, axis=0)
-    # Create 1D zeros array to hold kernel values
-    dArr = np.zeros([r.shape[0]*r.shape[1]], 'float32')
-    # Update with kernel values
-    dArr[nodeids] = ccArr
-    del ccArr
-    # Reshape into rectangular array
-    dArr = dArr.reshape(r.shape[0],r.shape[1])
+        # Sum kernels
+        ccArr = np.sum(ccArr, axis=0)
+        # Create 1D zeros array to hold kernel values
+        dArr = np.zeros([r.shape[0]*r.shape[1]], 'float32')
+        # Update with kernel values
+        dArr[nodeids] = ccArr
+        del ccArr
+        # Reshape into rectangular array
+        dArr = dArr.reshape(r.shape[0],r.shape[1])
 
     # Calculate quantiles of values > 0 and write to csv
     qDf = np.quantile(dArr[dArr>0],np.arange(0,1.01,0.01))
