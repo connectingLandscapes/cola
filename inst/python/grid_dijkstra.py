@@ -933,33 +933,69 @@ def _row_min(D, rows):
     return out
 
 
+# Number of distance levels in a search's reach boxes
+BOX_LEVELS = 16
+
+
+def box_edges(R):
+    """Distance level edges for _reach_boxes(): BOX_LEVELS steps up to
+    R, then inf (one level, inf, without a cutoff)."""
+    if not np.isfinite(R):
+        return np.array([np.inf])
+    return np.r_[R * np.arange(1, BOX_LEVELS) / BOX_LEVELS, np.inf]
+
+
 @njit(parallel=True, cache=True)
-def _reach_boxes(D, nodeRows, nodeCols):
-    """Bounding box (first row, last row, first column, last column, in
-    window cells) of the nodes each row of D reached (finite distance);
-    last row -1 if it reached none."""
+def _reach_boxes(D, nodeRows, nodeCols, edges):
+    """Bounding boxes (first row, last row, first column, last column, in
+    window cells) of the nodes each row of D reached within each distance
+    level: out[i, l] holds every node with D[i] <= edges[l]. Last row -1
+    if there are none."""
     n = D.shape[0]
-    out = np.empty((n, 4), dtype=np.int64)
+    nL = edges.shape[0]
+    out = np.empty((n, nL, 4), dtype=np.int64)
     for i in prange(n):
         d = D[i]
-        r0, r1, c0, c1 = 2**62, -1, 2**62, -1
+        for l in range(nL):
+            out[i, l, 0] = 2**62
+            out[i, l, 1] = -1
+            out[i, l, 2] = 2**62
+            out[i, l, 3] = -1
         for v in range(d.shape[0]):
             if d[v] < np.inf:
+                l = np.searchsorted(edges, d[v])
                 rr = nodeRows[v]
                 cc = nodeCols[v]
-                if rr < r0:
-                    r0 = rr
-                if rr > r1:
-                    r1 = rr
-                if cc < c0:
-                    c0 = cc
-                if cc > c1:
-                    c1 = cc
-        out[i, 0] = r0
-        out[i, 1] = r1
-        out[i, 2] = c0
-        out[i, 3] = c1
+                if rr < out[i, l, 0]:
+                    out[i, l, 0] = rr
+                if rr > out[i, l, 1]:
+                    out[i, l, 1] = rr
+                if cc < out[i, l, 2]:
+                    out[i, l, 2] = cc
+                if cc > out[i, l, 3]:
+                    out[i, l, 3] = cc
+        # Each level's box holds the nodes of the levels below it
+        for l in range(1, nL):
+            out[i, l, 0] = min(out[i, l, 0], out[i, l - 1, 0])
+            out[i, l, 1] = max(out[i, l, 1], out[i, l - 1, 1])
+            out[i, l, 2] = min(out[i, l, 2], out[i, l - 1, 2])
+            out[i, l, 3] = max(out[i, l, 3], out[i, l - 1, 3])
     return out
+
+
+def _pair_boxes(boxA, boxB, pa, pb, edges, bound):
+    """Overlap of each pair's two reach boxes at the level holding the
+    pair's distance bound (a node with DA + DB <= bound has DA <= bound
+    and DB <= bound); last row -1 if the boxes do not overlap."""
+    lv = np.minimum(np.searchsorted(edges, bound), len(edges) - 1)
+    A, B = boxA[pa, lv], boxB[pb, lv]
+    box = np.empty((len(pa), 4), dtype=np.int64)
+    box[:, 0] = np.maximum(A[:, 0], B[:, 0])
+    box[:, 1] = np.minimum(A[:, 1], B[:, 1])
+    box[:, 2] = np.maximum(A[:, 2], B[:, 2])
+    box[:, 3] = np.minimum(A[:, 3], B[:, 3])
+    box[(box[:, 0] > box[:, 1]) | (box[:, 2] > box[:, 3]), 1] = -1
+    return box
 
 
 @njit(cache=True)
@@ -1036,34 +1072,37 @@ def _count_corridors(DA, DB, pa, pb, thr, counts, r0, c0, rowStart, nodeCols, bo
                     counts[r0 + wr, c0 + nodeCols[v]] += 1
 
 
-def _corridors(DA, DB, pa, pb, corrTolerance, counts, win, wp=None, boxA=None, boxB=None):
+def _corridors(DA, DB, pa, pb, corrTolerance, counts, win, wp=None, boxA=None, boxB=None,
+               edges=None, L=None):
     """Corridor counts for pairs (DA row pa, DB row pb), as lcc.py
     computes them: cells with sum <= lcp + corrTolerance + 0.001. With
-    pair weights wp, each pair adds its weight instead of 1. boxA and
-    boxB are _reach_boxes() of DA and DB (computed if not given); a
-    corridor cell is reached by both searches, so each pair looks only
-    at the overlap of its two boxes, with the same result."""
+    pair weights wp, each pair adds its weight instead of 1.
+
+    Only nodes reached by both searches can count, so each pair looks only
+    at the overlap of its two searches' reach boxes (boxA and boxB,
+    _reach_boxes() of DA and DB with level edges; computed if not given),
+    with the same result: for its lcp, at the level holding L (an upper
+    bound on the pair's lcp, such as DA at the partner's node; none means
+    no bound); for its corridor, at the level holding its threshold.
+    """
     if len(pa) == 0:
         return
     pa = np.ascontiguousarray(pa, dtype=np.int64)
     pb = np.ascontiguousarray(pb, dtype=np.int64)
+    if edges is None:
+        edges = np.array([np.inf])
     if boxA is None:
-        boxA = _reach_boxes(DA, win.nodeRows, win.nodeCols)
+        boxA = _reach_boxes(DA, win.nodeRows, win.nodeCols, edges)
     if boxB is None:
-        boxB = _reach_boxes(DB, win.nodeRows, win.nodeCols)
-    A, B = boxA[pa], boxB[pb]
-    box = np.empty((len(pa), 4), dtype=np.int64)
-    box[:, 0] = np.maximum(A[:, 0], B[:, 0])
-    box[:, 1] = np.minimum(A[:, 1], B[:, 1])
-    box[:, 2] = np.maximum(A[:, 2], B[:, 2])
-    box[:, 3] = np.minimum(A[:, 3], B[:, 3])
-    # An empty overlap (no row or no column in common): no rows to scan
-    box[(box[:, 0] > box[:, 1]) | (box[:, 2] > box[:, 3]), 1] = -1
+        boxB = _reach_boxes(DB, win.nodeRows, win.nodeCols, edges)
     rowStart = np.ascontiguousarray(win.rowStart, dtype=np.int64)
     nodeCols = np.ascontiguousarray(win.nodeCols, dtype=np.int64)
-    lcp = _lcp(DA, DB, pa, pb, box, rowStart, nodeCols)
+    bound = np.full(len(pa), np.inf) if L is None else np.asarray(L, dtype=np.float64)
+    lcp = _lcp(DA, DB, pa, pb, _pair_boxes(boxA, boxB, pa, pb, edges, bound), rowStart,
+               nodeCols)
     # Same operations, in the same order, as lcc.py
     thr = lcp + float(corrTolerance) + 0.001
+    box = _pair_boxes(boxA, boxB, pa, pb, edges, thr)
     if wp is None:
         _count_corridors(DA, DB, pa, pb, thr, counts, win.r0, win.c0, rowStart, nodeCols, box)
     else:
@@ -1194,15 +1233,18 @@ def lcc_block(win, srcRows, srcCols, b, own, oth, cross, blockOf, cap, cellSize,
     margin1 = 1 + 1e-9
     rowOf = np.full(len(srcRows), -1, dtype=np.int64)
     rowOf[b] = np.arange(len(b))
-    Di = window_distances(win, win.nodes(srcRows[b], srcCols[b]), cellSize, R,
-                          nThreads=nThreads)
-    boxI = _reach_boxes(Di, win.nodeRows, win.nodeCols)
+    bNode = win.nodes(srcRows[b], srcCols[b])
+    Di = window_distances(win, bNode, cellSize, R, nThreads=nThreads)
+    edges = box_edges(R)
+    boxI = _reach_boxes(Di, win.nodeRows, win.nodeCols, edges)
     # Pairs with both ends in this block
     sel = ~cross
     nPairs = int(sel.sum())
     wp = None if weights is None else weights[own[sel]] * weights[oth[sel]]
-    _corridors(Di, Di, rowOf[own[sel]], rowOf[oth[sel]], corrTolerance, counts, win, wp,
-               boxI, boxI)
+    pa, pb = rowOf[own[sel]], rowOf[oth[sel]]
+    # The pair's lcp is at most the owner's distance at the partner's node
+    _corridors(Di, Di, pa, pb, corrTolerance, counts, win, wp, boxI, boxI, edges,
+               Di[pa, bNode[pb]])
     # Pairs with a partner in a later block, partners taken in chunks
     sel = np.flatnonzero(cross)
     nPart = 0
@@ -1236,7 +1278,7 @@ def lcc_block(win, srcRows, srcCols, b, own, oth, cross, blockOf, cap, cellSize,
                                   pBounds=pBounds, nThreads=nThreads)
             del h
             wp = None if weights is None else weights[own[ps]] * weights[oth[ps]]
-            _corridors(Di, Dj, pa, pb, corrTolerance, counts, win, wp, boxI)
+            _corridors(Di, Dj, pa, pb, corrTolerance, counts, win, wp, boxI, None, edges, L)
             nPairs += len(ps)
             del Dj
     return nPart, nPairs
