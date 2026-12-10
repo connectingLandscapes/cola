@@ -213,7 +213,7 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
     stop("Can't find miniconda :/ ")
   } else {
     if ( any('data.frame' %in% is(condaLists)) ){
-      if(any(grep('Anaconda|anaconda', condaLists$python))){
+      if( any(grep('Anaconda|anaconda', condaLists$python)) ){
         warning(' STOP: Conda manager is Anaconda, not miniconda.',
                 ' Install miniconda by "reticulate::install_miniconda( force = TRUE)"')
       }
@@ -372,7 +372,8 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
 
   ## Confirm env name
   # (pyCola <- tryCatch( subset(condaLists, name == envName)$python, error = function (e) NULL) )
-  (pyCola <- tryCatch( condaLists$python[grep(x = condaLists[, 'name'], envName)],
+  # envName <- 'cola'
+  (pyCola <- tryCatch( condaLists$python[which(condaLists[, 'name'] ==  envName)],
                        error = function (e) NULL)) # new fix, avoid name var
   if ( is.null(pyCola) | length(pyCola) == 0 ){
     message(paste0('You should run `reticulate::conda_create("', envName ,'")` before using this package'))
@@ -869,7 +870,7 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
         }
 
         # (py_er <- adaptFilePath(subset(lists_conda_er, name == "earthranger")$python))
-        (py_er <- adaptFilePath(lists_conda_er$python[grep(x = lists_conda_er[, 'name'], 'earthranger')]))
+        (py_er <- adaptFilePath(lists_conda_er$python[grep(x = lists_conda_er[, 'name'], '^earthranger$')]))
         (avLibsER <- reticulate::py_list_packages(envname = 'earthranger', python = py_er)) # envName = 'cola'
 
         (erLibs <- c('ecoscope', 'geopandas', 'rasterio', 'scipy', 'numpy', 'pyogrio')) # 'pyogrio'
@@ -890,11 +891,11 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
         # conda_create( envname = 'earthranger', pip  = TRUE, packages = c('ecoscope', 'geopandas', 'rasterio', 'scipy', 'numpy'))
         # conda_install( envname = 'er2', pip  = TRUE, packages = c('ecoscope', 'geopandas', 'rasterio', 'scipy', 'numpy'))
 
-        pos <- grep('COLA_ER', Renviron)
+        pos <- grep('^COLA_ER$', Renviron)
         (pos <- ifelse(length(pos) == 0, length(Renviron) + 1, pos))
         Renviron[pos] <- paste0('COLA_ER=', 1)
 
-        posA <- grep('ER_PYTHON_PATH', Renviron)
+        posA <- grep('^ER_PYTHON_PATH$', Renviron)
         (posA <- ifelse(length(posA) == 0, length(Renviron) + 1, posA))
         Renviron[posA] <- paste0('ER_PYTHON_PATH="', py_er, '"')
 

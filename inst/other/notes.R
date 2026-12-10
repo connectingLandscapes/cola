@@ -6,6 +6,7 @@ devtools::document()
 devtools::check()
 usethis::use_gpl3_license()
 tools:::analyze_license('GPL-3')
+$  cd /n/My\ Drive/git/cola; git add . ; git commit -m 'instal tutorial in md, not html'; git push
 "
 
 "
@@ -50,7 +51,7 @@ library(cola)
 cola::cola_dss()
 # install.packages('C:/Users/gonza/Downloads/cola-main.zip', repos = NULL, type = 'win.binary')
 # devtools::install_local('C:/Users/gonza/Downloads/cola-main.zip')
-# devtools::install('N:/My Drive/git/cola') # from github
+# devtools::install('N:/My Drive/git/cola') # from github folder
 
 
 shinyParallel::installShinyParallel('/home/shiny/colashiny/connecting-landscapes', max.sessions = 25)

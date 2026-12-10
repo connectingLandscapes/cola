@@ -532,6 +532,6 @@ Plot the SDM raster layer downloaded from Google Earth Engine, and the vector po
 # Load the raster downloaded from Google Drive
 sdm <- rast('G:/My Drive/cola2DemoExport/cola2mod1_suitability_2025_tile_p022_-20.tif')
 pts <- vect(erPointsLatLon)
-plot(sdm)
+plot(sdm, main = 'Giraffe suitability, Namibia')
 plot(pts, add = TRUE)
 ```
