@@ -494,10 +494,10 @@ def lcc_lattice(r, w, cellSize, dThreshold, corrTolerance, nPoints, s,
     band = 0 if reach is None else int(np.ceil(reach / cellSize))
     # Memory: the weights, the running total and the total at the last
     # check stay in memory alongside each run; the path searches get the
-    # rest of memGB. lcc_grid() counts the resistance, its corridor counts
-    # and node map itself.
+    # rest of memGB. lcc_grid() counts the resistance, its float32
+    # corridor counts and its running count of valid cells (int32) itself.
     held = w.nbytes + (1 if single else 2) * 4 * r.size
-    fixed = held + r.nbytes + 16 * (r.size + 1)
+    fixed = held + r.nbytes + 8 * (r.size + 1)
     if fixed >= memGB * 2**30:
         raise MemoryError(
             f'Lattice corridors need about {fixed / 2**30:.2f} GB for raster-sized arrays '

@@ -336,7 +336,7 @@ def run(a):
         rw = gt.read_window(p['resistance'], p['src_nodata'], r0, r1, c0, c1)
         win = gd.Window(rw, 0, r1 - r0, 0, c1 - c0)
         weighted = cr['weights'] is not None
-        counts = np.zeros(rw.shape, dtype=np.float64 if weighted else np.int64)
+        counts = np.zeros(rw.shape, dtype=np.float32 if weighted else np.int64)
         sk = cr['ownBlock'] == i
         nPart, nPairs = gd.lcc_block(win, cr['rows'] - r0, cr['cols'] - c0, cr['blocks'][i],
                                      cr['own'][sk], cr['oth'][sk], cr['cross'][sk],

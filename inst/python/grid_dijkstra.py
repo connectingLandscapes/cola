@@ -1023,6 +1023,11 @@ def _block_window(rows, cols, b, margin, shape):
             max(0, int(cols[b].min()) - margin), min(shape[1], int(cols[b].max()) + margin + 1))
 
 
+def _count_dtype(n):
+    """int32 for counts up to n if it holds them, else int64."""
+    return np.int32 if n < 2**31 else np.int64
+
+
 def lcc_radius(dThreshold, corrTolerance):
     """Farthest a corridor cell can be from either end of its pair
     (with a rounding margin); inf with no threshold."""
@@ -1068,7 +1073,7 @@ def plan_lcc_blocks(valid, rows, cols, pairs, margin, availBytes, cap=None):
     n = len(rows)
     shape = valid.shape
     # Running count of valid cells, for the number of nodes in a window
-    validCum = np.zeros((shape[0] + 1, shape[1] + 1), dtype=np.int64)
+    validCum = np.zeros((shape[0] + 1, shape[1] + 1), dtype=_count_dtype(valid.size))
     validCum[1:, 1:] = np.cumsum(np.cumsum(valid, axis=0), axis=1)
     active = np.unique(pairs)
     fixedCap = cap is not None
@@ -1221,14 +1226,19 @@ def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
         weights = np.ascontiguousarray(weights, dtype=np.float64)
         if weights.shape != srcRows.shape:
             raise ValueError('weights should have one value per source.')
-    counts = np.zeros(r.shape, dtype=np.int64 if weights is None else np.float64)
+    # Weighted counts are float32: a cell gets a few hundred corridor
+    # weights per lattice run (318 at most for the leopard example), so
+    # rounding stays below 1e-4 relative.
+    counts = np.zeros(r.shape, dtype=np.int64 if weights is None else np.float32)
     if len(pairs) == 0:
         return counts
     r = np.ascontiguousarray(r, dtype=np.float32)
     R = lcc_radius(dThreshold, corrTolerance)
     margin = _margin(R, cellSize)
-    # Raster, counts and the pair bookkeeping
-    fixed = r.nbytes + counts.nbytes + pairs.nbytes * 4 + 8 * (r.size + 1)
+    # Raster, counts, the pair bookkeeping and plan_lcc_blocks()'s running
+    # count of valid cells
+    fixed = (r.nbytes + counts.nbytes + pairs.nbytes * 4 +
+             np.dtype(_count_dtype(r.size)).itemsize * (r.size + 1))
     avail = memGB * 2**30 - fixed
     if avail <= 0:
         raise MemoryError(f'The raster and corridor counts alone need '

@@ -55,7 +55,7 @@ lcc_py(
 
 \item{backend}{String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.}
 
-\item{mem_gb}{Numeric. Memory budget in GB for the 'grid' backend (default 8). Corridors are built in blocks of nearby source points, each on a window of the raster, sized to fit this budget. Smaller values use less memory but may take longer. Results do not depend on it. In lattice mode the budget also covers the raster-sized arrays the run keeps (about 32 bytes per cell, 28 for a single lattice), and the run stops before starting if those alone do not fit; for rasters too large for one machine, use lcc_hpc.py.}
+\item{mem_gb}{Numeric. Memory budget in GB for the 'grid' backend (default 8). Corridors are built in blocks of nearby source points, each on a window of the raster, sized to fit this budget. Smaller values use less memory but may take longer. Results do not depend on it. In lattice mode the budget also covers the raster-sized arrays the run keeps (about 24 bytes per cell, 20 for a single lattice), and the run stops before starting if those alone do not fit; for rasters too large for one machine, use lcc_hpc.py.}
 
 \item{source_mode}{String. 'points' (default) reads source points from `inshp`. 'lattice' reads a habitat raster from `inshp` instead (same grid as `intif`) and puts sources on a lattice weighted by habitat, scaled to the expected output of a run with `npoints` random points from `points_py()` with the same `smin`, `smax` and `issuit`. One deterministic run replaces averaging many random draws. Needs backend 'grid'.}
 

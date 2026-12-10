@@ -58,7 +58,7 @@ def test_weights_none_unchanged():
         a = gd.lcc_grid(r, rows, cols, pairs, 10.0, 200.0, 20, cap=cap, verbose=False)
         b = gd.lcc_grid(r, rows, cols, pairs, 10.0, 200.0, 20, cap=cap, verbose=False,
                         weights=ones)
-        assert a.dtype == np.int64 and b.dtype == np.float64
+        assert a.dtype == np.int64 and b.dtype == np.float32
         assert np.array_equal(a, b)
 
 
@@ -166,7 +166,7 @@ def test_lcc_lattice_memory_budget():
     r, hab = landscape(shape=(30, 35))
     w = ls.habitat_weights(ls.rescale_habitat(hab.copy(), 0, 100), r)
     assert w.dtype == np.float32
-    need = (w.nbytes + 8 * r.size + r.nbytes + 16 * (r.size + 1)) / 2**30
+    need = (w.nbytes + 8 * r.size + r.nbytes + 8 * (r.size + 1)) / 2**30
     try:
         ls.lcc_lattice(r, w, 10.0, 300.0, 200, 25, 2, maxShifts=4, seed=1, verbose=False,
                        memGB=0.9 * need)
