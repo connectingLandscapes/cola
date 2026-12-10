@@ -55,7 +55,7 @@ lcc_py(
 
 \item{backend}{String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.}
 
-\item{mem_gb}{Numeric. Memory budget in GB for the 'grid' backend (default 8). Corridors are built in blocks of nearby source points, each on a window of the raster, sized to fit this budget. Smaller values use less memory but may take longer. Results do not depend on it.}
+\item{mem_gb}{Numeric. Memory budget in GB for the 'grid' backend (default 8). Corridors are built in blocks of nearby source points, each on a window of the raster, sized to fit this budget. Smaller values use less memory but may take longer. Results do not depend on it. In lattice mode the budget also covers the raster-sized arrays the run keeps (about 32 bytes per cell, 28 for a single lattice), and the run stops before starting if those alone do not fit; for rasters too large for one machine, use lcc_hpc.py.}
 
 \item{source_mode}{String. 'points' (default) reads source points from `inshp`. 'lattice' reads a habitat raster from `inshp` instead (same grid as `intif`) and puts sources on a lattice weighted by habitat, scaled to the expected output of a run with `npoints` random points from `points_py()` with the same `smin`, `smax` and `issuit`. One deterministic run replaces averaging many random draws. Needs backend 'grid'.}
 
@@ -67,7 +67,7 @@ lcc_py(
 
 \item{spacing}{Lattice mode: spacing in cells, or 'auto' (default) for 0.3 x the real reach when averaging lattice runs (0.1 x for a single lattice). The real reach is how far `maxdist` gets an animal on the ground, measured from searches out of a sample of habitat cells; it is printed before the run.}
 
-\item{target_error}{Numeric. Lattice mode: runs, each pairing the sources of two lattices with random origins, are averaged until the mean changes by less than this (median relative change per cell) when the number of runs doubles. That change estimates the remaining error of the average, slightly low (0.8 to 0.94 times the true error in tests), so set target_error about 20% below the error you can accept. Default 0.04, for about 5%.}
+\item{target_error}{Numeric. Lattice mode: runs, each pairing the sources of two lattices with random origins, are averaged until the mean changes by less than this (median relative change per cell) when the number of runs doubles. That change estimates the remaining error of the average, slightly low (0.8 to 0.94 times the true error in tests), so set target_error about 20% below the error you can accept. Default 0.04, for about 5%. Where compute is short, 0.05 gives about 6% with fewer runs; loosen this rather than coarsening the spacing, whose extra error does not shrink with more runs.}
 
 \item{max_shifts}{Numeric. Lattice mode: most lattice runs to average (default 64). 1 runs a single lattice.}
 

@@ -543,6 +543,50 @@ def test_lcc_hpc_lattice_matches_lcc():
             np.testing.assert_allclose(b, a, rtol=1e-5, atol=1e-6 * a.max())
 
 
+def test_lcc_hpc_merge_completed_runs():
+    """merge --completed averages the lattice runs whose corridor blocks
+    all finished; a plain merge refuses and points to it."""
+    import subprocess
+    r = ones_raster(13)
+    h = habitat_raster(r, 5)
+    with tempfile.TemporaryDirectory() as tmp:
+        rg, hab = os.path.join(tmp, 'r.tif'), os.path.join(tmp, 'h.tif')
+        write_tif(rg, r)
+        write_tif(hab, h)
+        wd, out = os.path.join(tmp, 'wd'), os.path.join(tmp, 'out.tif')
+        run_script('lcc_hpc.py', ['plan', '--habitat', hab, '--smin', 20, '--smax', 100,
+                                  '--npoints', 40, '--spacing', 4, '--runs', 4, '--seed', 3,
+                                  '--resistance', rg, '--workdir', wd, '--out', out,
+                                  '--dist', 600, '--tolerance', 60, '--tasks', 3,
+                                  '--threads', 2])
+        hpc_pipeline('lcc_hpc.py', wd, ['pairs', 'plan-corridors', 'run'])
+        p = gt.read_plan(wd, 'lcc')
+        c = gt.read_plan(wd, 'lcc', lcc_hpc.CORRIDORS)
+        blockRun = np.array(c['block_run'])
+        runSum = [gt.sum_parts(wd, p['shape'], len(c['blocks']), kind='corridors',
+                               blocks=np.flatnonzero(blockRun == k).tolist(), verbose=False)
+                  for k in range(4)]
+        # Lose run 1's corridor blocks, as if its tasks hit a time limit
+        gone = 1
+        assert np.any(blockRun == gone)
+        for b in np.flatnonzero(blockRun == gone):
+            os.remove(gt.part_path(wd, int(b), 'corridors'))
+
+        def merge(*extra):
+            return subprocess.run([sys.executable, os.path.join(PYDIR, 'lcc_hpc.py'), 'merge',
+                                   wd] + list(extra), capture_output=True, text=True, cwd=PYDIR)
+        plain = merge()
+        assert plain.returncode != 0 and '--completed' in plain.stderr, plain.stderr[-500:]
+        done = merge('--completed')
+        assert done.returncode == 0, done.stderr[-2000:]
+        assert 'Merging the 3 of 4 lattice runs' in done.stdout, done.stdout
+        assert 'Change from 1 to 3 lattice runs' in done.stdout, done.stdout
+        want = (runSum[0] + runSum[2] + runSum[3]) / 3
+        got = read_tif(out)
+        assert want.max() > 0
+        assert np.allclose(got, want.astype('float32'), rtol=1e-6, atol=1e-6)
+
+
 if __name__ == '__main__':
     failed = 0
     for name, fn in list(globals().items()):

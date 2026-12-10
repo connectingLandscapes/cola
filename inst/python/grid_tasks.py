@@ -199,7 +199,7 @@ def plan_lattice(a, rg, srcNodata, profile, dist, fraction, kind):
     for r0, r1 in ls.strip_rows((H, W)):
         wb = getW(r0, r1)
         nValid += int(np.count_nonzero(wb > 0))
-        wTotal += float(wb.sum())
+        wTotal += float(wb.sum(dtype=np.float64))
     ls.report_stats(kind, a.npoints, nValid, wTotal, rTyp, dist, reach, s, suggested, cSize,
                     fraction)
     return getW, s, reach
@@ -226,35 +226,10 @@ def check_source_args(a):
 
 
 def change_strips(getK, getHalf, shape, band, maxValues=2**25):
-    """
-    lattice_sources.change() of the means getK and getHalf (functions
-    giving rows r0:r1), computed in row strips. With more interior cells
-    than maxValues, the median is taken over every n-th selected cell.
-    """
+    """lattice_sources.change_strips(), as desktop lcc.py uses it."""
     import lattice_sources as ls
-    H, W = shape
-    interior = (band, H - band, band, W - band) if 2 * band < H and 2 * band < W else (0, H, 0, W)
-    strips = [(max(r0, interior[0]), min(r1, interior[1])) for r0, r1 in ls.strip_rows(shape)]
-    strips = [(r0, r1) for r0, r1 in strips if r1 > r0]
-    c0, c1 = interior[2], interior[3]
-    ta = tb = 0.0
-    n = 0
-    for r0, r1 in strips:
-        ta += float(getK(r0, r1)[:, c0:c1].sum())
-        tb += float(getHalf(r0, r1)[:, c0:c1].sum())
-        n += (r1 - r0) * (c1 - c0)
-    if ta <= 0 or tb <= 0:
-        return np.inf
-    stride = max(1, -(-n // maxValues))
-    vals = []
-    for r0, r1 in strips:
-        x = getK(r0, r1)[:, c0:c1].ravel() / ta
-        y = getHalf(r0, r1)[:, c0:c1].ravel() / tb
-        sel = (x > 0.01 / n) & (y > 0)
-        v = np.abs(x[sel] / y[sel] - 1)
-        vals.append(v[::stride] if stride > 1 else v)
-    vals = np.concatenate(vals)
-    return float(np.median(vals)) if len(vals) else np.inf
+    return ls.change_strips(getK, getHalf, shape, band, maxValues)
+
 
 
 # ---------------------------------------------------------------------------

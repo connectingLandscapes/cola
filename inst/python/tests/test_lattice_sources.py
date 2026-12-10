@@ -146,6 +146,33 @@ def test_change_measure():
     assert ls.change(a, 2 * a, inside) == 0
     assert abs(ls.change(a * 1.1 * (np.arange(30) < 15)[None, :] + a * (np.arange(30) >= 15)[None, :],
                          a, inside) - 0.05) < 0.03
+    # The strip version (desktop and HPC) gives the same value, also when
+    # strips split the raster
+    b = a * rng.uniform(0.8, 1.2, a.shape)
+    want = ls.change(b, a, inside)
+    get = lambda x: (lambda r0, r1: x[r0:r1])
+    assert ls.change_strips(get(b), get(a), a.shape, 3) == want
+    old = ls.strip_rows
+    try:
+        ls.strip_rows = lambda shape, cells=2**24: old(shape, 60)
+        assert abs(ls.change_strips(get(b), get(a), a.shape, 3) - want) < 1e-12
+    finally:
+        ls.strip_rows = old
+
+
+def test_lcc_lattice_memory_budget():
+    """Lattice lcc stops before its first run if the raster-sized arrays
+    alone exceed the memory budget, and says what they need."""
+    r, hab = landscape(shape=(30, 35))
+    w = ls.habitat_weights(ls.rescale_habitat(hab.copy(), 0, 100), r)
+    assert w.dtype == np.float32
+    need = (w.nbytes + 8 * r.size + r.nbytes + 16 * (r.size + 1)) / 2**30
+    try:
+        ls.lcc_lattice(r, w, 10.0, 300.0, 200, 25, 2, maxShifts=4, seed=1, verbose=False,
+                       memGB=0.9 * need)
+        assert False, 'no MemoryError'
+    except MemoryError as e:
+        assert 'lcc_hpc.py' in str(e) and 'bytes per cell' in str(e), str(e)
 
 
 def test_crk_lattice_matches_random_points():

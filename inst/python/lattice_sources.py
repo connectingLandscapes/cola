@@ -93,9 +93,10 @@ def rescale_habitat(r, sMin, sMax, isSuitability='Yes'):
 def habitat_weights(q, res):
     """
     Lattice weight of every cell: the habitat value q, with 0 where q is
-    NaN or where the resistance grid res has no data (-9999).
+    NaN or where the resistance grid res has no data (-9999). Float32,
+    like q, to save memory; sums of weights are taken in float64.
     """
-    w = np.where(np.isfinite(q), q, 0.0).astype(np.float64)
+    w = np.where(np.isfinite(q), q, 0.0).astype(np.float32)
     w[res == -9999] = 0.0
     w[w < 0] = 0.0
     return w
@@ -112,7 +113,7 @@ def typical_resistance(res, w):
     rv = res[sel].astype(np.float64)
     wv = w[sel]
     o = np.argsort(rv, kind='stable')
-    cum = np.cumsum(wv[o])
+    cum = np.cumsum(wv[o], dtype=np.float64)
     return float(rv[o][np.searchsorted(cum, 0.5 * cum[-1])])
 
 
@@ -133,7 +134,7 @@ def sample_habitat_cells(getW, shape, n, seed=0):
     """
     H, W = shape
     strips = strip_rows(shape)
-    sums = np.array([getW(a, b).sum() for a, b in strips], dtype=np.float64)
+    sums = np.array([getW(a, b).sum(dtype=np.float64) for a, b in strips])
     cum = np.concatenate([[0.0], np.cumsum(sums)])
     if cum[-1] <= 0:
         raise ValueError('No cells with habitat value above 0 on the resistance grid.')
@@ -144,7 +145,7 @@ def sample_habitat_cells(getW, shape, n, seed=0):
     for t in np.unique(k):
         m = k == t
         a, b = strips[t]
-        cw = np.cumsum(getW(a, b).ravel())
+        cw = np.cumsum(getW(a, b).ravel(), dtype=np.float64)
         idx = np.minimum(np.searchsorted(cw, u[m] - cum[t], side='right'), cw.size - 1)
         cells[m] = a * W + idx
     _, first = np.unique(cells, return_index=True)
@@ -248,7 +249,7 @@ def lattice_cells(getW, shape, s, origins):
     for a, b in strip_rows(shape):
         wb = getW(a, b)
         nValid += int(np.count_nonzero(wb > 0))
-        wTotal += float(wb.sum())
+        wTotal += float(wb.sum(dtype=np.float64))
         for k, (r0, c0) in enumerate(origins):
             first = a + (r0 - a) % s
             if first >= b:
@@ -290,14 +291,15 @@ def lattice(w, s, r0=None, c0=None):
     cc = np.arange(c0, w.shape[1], s, dtype=np.int64)
     rows = np.repeat(rr, len(cc))
     cols = np.tile(cc, len(rr))
-    ws = w[rows, cols]
+    ws = w[rows, cols].astype(np.float64)
     keep = ws > 0
     return rows[keep], cols[keep], ws[keep]
 
 
 def report(kind, nPoints, w, rTyp, dThreshold, reach, s, suggested, cellSize, fraction):
     """Pre-run report."""
-    report_stats(kind, nPoints, int(np.count_nonzero(w > 0)), float(w.sum()), rTyp, dThreshold,
+    report_stats(kind, nPoints, int(np.count_nonzero(w > 0)), float(w.sum(dtype=np.float64)),
+                 rTyp, dThreshold,
                  reach, s, suggested, cellSize, fraction)
 
 
@@ -367,6 +369,39 @@ def change(mK, mHalf, interior):
     if not np.any(sel):
         return np.inf
     return float(np.median(np.abs(a[sel] / b[sel] - 1)))
+
+
+def change_strips(getK, getHalf, shape, band, maxValues=2**25):
+    """
+    change() of the means getK and getHalf (functions giving rows r0:r1)
+    over the cells at least band cells from the raster edge, computed in
+    row strips so that no raster-sized copies are made. With more
+    interior cells than maxValues, the median is taken over every n-th
+    selected cell.
+    """
+    H, W = shape
+    interior = (band, H - band, band, W - band) if 2 * band < H and 2 * band < W else (0, H, 0, W)
+    strips = [(max(r0, interior[0]), min(r1, interior[1])) for r0, r1 in strip_rows(shape)]
+    strips = [(r0, r1) for r0, r1 in strips if r1 > r0]
+    c0, c1 = interior[2], interior[3]
+    ta = tb = 0.0
+    n = 0
+    for r0, r1 in strips:
+        ta += float(getK(r0, r1)[:, c0:c1].sum(dtype=np.float64))
+        tb += float(getHalf(r0, r1)[:, c0:c1].sum(dtype=np.float64))
+        n += (r1 - r0) * (c1 - c0)
+    if ta <= 0 or tb <= 0:
+        return np.inf
+    stride = max(1, -(-n // maxValues))
+    vals = []
+    for r0, r1 in strips:
+        x = getK(r0, r1)[:, c0:c1].ravel() / ta
+        y = getHalf(r0, r1)[:, c0:c1].ravel() / tb
+        sel = (x > 0.01 / n) & (y > 0)
+        v = np.abs(x[sel] / y[sel] - 1)
+        vals.append(v[::stride] if stride > 1 else v)
+    vals = np.concatenate(vals)
+    return float(np.median(vals)) if len(vals) else np.inf
 
 
 def _origins(s, rng):
@@ -457,8 +492,24 @@ def lcc_lattice(r, w, cellSize, dThreshold, corrTolerance, nPoints, s,
     single = maxShifts == 1 or s == 1
     rng = np.random.default_rng(seed)
     band = 0 if reach is None else int(np.ceil(reach / cellSize))
-    interior = None if single else _interior(r.shape, band)
-    total = np.zeros(r.shape)
+    # Memory: the weights, the running total and the total at the last
+    # check stay in memory alongside each run; the path searches get the
+    # rest of memGB. lcc_grid() counts the resistance, its corridor counts
+    # and node map itself.
+    held = w.nbytes + (1 if single else 2) * 4 * r.size
+    fixed = held + r.nbytes + 16 * (r.size + 1)
+    if fixed >= memGB * 2**30:
+        raise MemoryError(
+            f'Lattice corridors need about {fixed / 2**30:.2f} GB for raster-sized arrays '
+            f'({fixed / r.size:.0f} bytes per cell) before any path searches, more than the '
+            f'{memGB:g} GB memory budget. Raise the budget if the machine has the memory, '
+            f'or use lcc_hpc.py, which works on windows of the raster.')
+    if verbose:
+        print(f'Memory: about {fixed / 2**30:.2f} GB for raster-sized arrays '
+              f'({fixed / r.size:.0f} bytes per cell); path searches use the rest of the '
+              f'{memGB:g} GB budget', flush=True)
+    memGB = memGB - held / 2**30
+    total = np.zeros(r.shape, dtype=np.float32)
     half = None
     delta = np.nan
     k = 0
@@ -493,19 +544,22 @@ def lcc_lattice(r, w, cellSize, dThreshold, corrTolerance, nPoints, s,
         timedOut = False
         if not single and k >= 2 and (k & (k - 1)) == 0:
             # k is a power of 2: compare with the mean at k / 2
-            mean = total / k
-            delta = change(mean, half / (k // 2), interior)
+            h = k // 2
+            delta = change_strips(lambda a, b: total[a:b] / k, lambda a, b: half[a:b] / h,
+                                  r.shape, band)
             if verbose:
                 print(f'  change from {k // 2} to {k} runs: {100 * delta:.2f}% '
                       f'(stop below {100 * targetError:.2f}%)', flush=True)
             if checkpoint is not None:
+                mean = total / k
                 checkpoint(mean, k, delta)
-            del mean
+                del mean
             if delta < targetError:
                 break
-            if verbose and 2 * k <= nRuns and delta > np.sqrt(2) * targetError:
+            if (verbose and targetError > 0 and 2 * k <= nRuns
+                    and delta > np.sqrt(2) * targetError):
                 # Checks fall at powers of 2: the first one past k (delta / target)^2
-                need = 2 ** int(np.ceil(np.log2(k * (delta / max(targetError, 1e-300))**2)))
+                need = 2 ** int(np.ceil(np.log2(k * (delta / targetError)**2)))
                 print(f'  the change falls by about 1/sqrt(2) per doubling, so {2 * k} runs '
                       f'are unlikely to reach the target; it would likely take at least '
                       f'{need:,} runs (about {_duration(elapsed / k * need)} in all)', flush=True)
@@ -513,7 +567,10 @@ def lcc_lattice(r, w, cellSize, dThreshold, corrTolerance, nPoints, s,
                 timedOut = True
                 break
         if not single and (k & (k - 1)) == 0:
-            half = total.copy()
+            if half is None:
+                half = total.copy()
+            else:
+                half[:] = total
     if verbose and not single:
         if delta < targetError:
             print(f'Converged after {k} lattice runs (change {100 * delta:.2f}%)', flush=True)

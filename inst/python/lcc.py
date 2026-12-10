@@ -286,7 +286,7 @@ def main() -> None:
             targetError=lattice['targetError'], maxShifts=lattice['maxShifts'],
             seed=lattice['seed'], reach=reach, memGB=memGB, nThreads=nThreads,
             maxHours=lattice['maxHours'], checkpoint=checkpoint)
-        dArr = lccMean.astype('float32')
+        dArr = lccMean.astype('float32', copy=False)
         del lccMean
     elif backend == 'grid':
         # Pairs within the threshold, as the networkit branch picks them.

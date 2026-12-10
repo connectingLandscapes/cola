@@ -40,6 +40,12 @@ below its target; here the number of runs is fixed in the plan, so if
 the change is above --target, plan again with more runs. --runs 1 runs
 a single lattice with all its pairs.
 
+If some corridor tasks did not finish (a wall-clock limit, say), merge
+--completed averages only the lattice runs whose blocks all finished,
+reports how many, and gives the change from the first half of those runs
+to all of them. Runs are independent, so this is the average of fewer
+runs; rerunning the missing tasks and merging again gives the full one.
+
 Example:
   python lcc_hpc.py plan --points pts.shp --resistance res.tif --workdir run1 \\
       --out lcc.tif --dist 100000 --radius 2 --tolerance 1000 --tasks 50 \\
@@ -354,25 +360,46 @@ def merge(a):
     tic = time.perf_counter()
     p = gt.read_plan(a.workdir, TOOL)
     c = gt.read_plan(a.workdir, TOOL, CORRIDORS)
-    gt.check_done(a.workdir, c['tasks'], len(c['blocks']), 'corridors')
     lat = p.get('lattice')
+    nBlocks = len(c['blocks'])
+    miss, missTasks = gt.missing_report(a.workdir, c['tasks'], nBlocks, 'corridors')
+    if a.completed and (lat is None or lat['n_runs'] == 1):
+        raise Exception('--completed needs lattice mode with more than one run.')
+    if miss and not a.completed:
+        hint = ('; or merge the runs that finished with --completed' if lat is not None and
+                lat['n_runs'] > 1 else '')
+        raise Exception(f'{len(miss)} block(s) not finished; rerun task(s) '
+                        f'{",".join(map(str, missTasks))}{hint}.')
     if lat is None:
         counts = gt.sum_parts(a.workdir, p['shape'], len(c['blocks']), memGB=a.mem,
                               kind='corridors', dtype=np.int64)
         extra = []
     else:
         # Mean of the runs; with more than one run, also the mean of the
-        # first half of them, for the change estimate
-        K = lat['n_runs']
+        # first half of them, for the change estimate. With --completed,
+        # only the runs whose corridor blocks have all finished (a run
+        # with no corridors has no blocks and counts as finished).
+        nPlan = lat['n_runs']
+        blockRun = np.array(c['block_run'], dtype=np.int64)
+        unfinished = set(blockRun[sorted(miss)].tolist()) if miss else set()
+        done = [k for k in range(nPlan) if k not in unfinished]
+        if not done:
+            raise Exception(f'No lattice run has finished; rerun task(s) '
+                            f'{",".join(map(str, missTasks))}.')
+        K = len(done)
+        if K < nPlan:
+            print(f'Merging the {K} of {nPlan} lattice runs that finished; rerun task(s) '
+                  f'{",".join(map(str, missTasks))} and merge again for all of them',
+                  flush=True)
         mem = a.mem / 2 if K > 1 else a.mem
-        counts = gt.sum_parts(a.workdir, p['shape'], len(c['blocks']), memGB=mem,
-                              kind='corridors', dtype=np.float64)
+        blocksOf = lambda runs: np.flatnonzero(np.isin(blockRun, runs)).tolist()
+        counts = gt.sum_parts(a.workdir, p['shape'], nBlocks, memGB=mem, kind='corridors',
+                              dtype=np.float64, blocks=blocksOf(done))
         counts /= K
         extra = []
         if K > 1:
-            first = [b for b, r in enumerate(c['block_run']) if r < K // 2]
-            half = gt.sum_parts(a.workdir, p['shape'], len(c['blocks']), memGB=mem,
-                                kind='corridors', dtype=np.float64, blocks=first,
+            half = gt.sum_parts(a.workdir, p['shape'], nBlocks, memGB=mem, kind='corridors',
+                                dtype=np.float64, blocks=blocksOf(done[:K // 2]),
                                 name='half_tmp.npy')
             half /= K // 2
             band = int(np.ceil(lat['reach'] / p['cell_size']))
@@ -383,9 +410,10 @@ def merge(a):
                 print(f'Change from {K // 2} to {K} lattice runs: {100 * delta:.2f}% (target '
                       f'{100 * lat["target"]:.2f}%): converged', flush=True)
             else:
+                more = ('finish the remaining runs and merge again, or ' if K < nPlan else '')
                 print(f'Change from {K // 2} to {K} lattice runs: {100 * delta:.2f}%, above the '
                       f'{100 * lat["target"]:.2f}% target. The change estimates the error of '
-                      f'the average; to reduce it, plan again with --runs {2 * K} '
+                      f'the average; to reduce it, {more}plan again with --runs {2 * K} '
                       f'or use a finer spacing.', flush=True)
     out = a.out or p['out']
     gt.write_surface(gt.smoothed(counts, p['radius'], a.mem), out, gt.plan_profile(p),
@@ -434,6 +462,9 @@ def main(argv=None):
     s.add_argument('workdir')
     s.add_argument('--out', help='output GeoTIFF; default from the plan')
     s.add_argument('--mem', type=float, default=8, help='memory budget, GB')
+    s.add_argument('--completed', action='store_true',
+                   help='lattice mode: average only the runs whose corridor blocks have all '
+                   'finished, for a usable surface when some tasks did not')
     a = ap.parse_args(argv)
     {'plan': plan, 'pairs': pairs, 'plan-corridors': plan_corridors, 'run': run,
      'merge': merge}[a.cmd](a)
