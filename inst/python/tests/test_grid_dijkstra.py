@@ -428,6 +428,36 @@ def test_lcc_pairs_window_matches_matrix():
         gd.PAIR_MATRIX_BYTES = old
 
 
+def test_lcc_cross_pairs_match_filtered_pairs():
+    """Pairs found from one group's searches equal lcc_pairs_window()'s
+    pairs with one source in each group, also with thresholds at and just
+    below pair distances, where the two directions may round differently
+    (so pairs get checked from their other end)."""
+    cases = [(make_raster(c['seed'], integer=c['integer'], holes=c.get('holes', True)),
+              c['cSize'], *pick_cells(make_raster(c['seed'], integer=c['integer'],
+                                                  holes=c.get('holes', True)), 30, c['seed']))
+             for c in CASES]
+    cases.append((low_raster(11), 10.0, *pick_cells(low_raster(11), 60, 11)))
+    checked = 0
+    for r, cSize, rows, cols in cases:
+        M = gd.cost_distance_matrix_window(r, rows, cols, cSize)
+        fin = M[np.isfinite(M) & (M > 0)]
+        cuts = [0, 160.0, float(np.percentile(fin, 20))]
+        for q in (10, 50, 90):
+            d = float(np.percentile(fin, q, method='nearest'))
+            cuts += [d, float(np.nextafter(d, 0))]
+        for cross in (len(rows) // 3, len(rows) // 2):
+            for dThr in cuts:
+                full = gd.lcc_pairs_window(r, rows, cols, cSize, dThr, nThreads=2,
+                                           verbose=False)
+                want = full[(full[:, 0] < cross) != (full[:, 1] < cross)]
+                got = gd.lcc_cross_pairs_window(r, rows, cols, cross, cSize, dThr,
+                                                nThreads=2, verbose=False)
+                assert np.array_equal(got, want), (cSize, cross, dThr)
+                checked += 1
+    assert checked == len(cases) * 2 * 9
+
+
 def test_lcc_grid_matches_full_search():
     """Windowed corridors equal full-raster corridors exactly, for any
     block size (cap 1 puts every pair across blocks, so every partner

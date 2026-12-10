@@ -430,10 +430,13 @@ def _lcc_run(r, rows, cols, ws, cross, scale, cellSize, dThreshold, corrToleranc
     import grid_dijkstra as gd
     if len(rows) < 2:
         return None, 0
-    pairs = gd.lcc_pairs_window(r, rows, cols, cellSize, dThreshold,
-                                memGB=memGB, nThreads=nThreads, verbose=False)
-    if cross is not None:
-        pairs = pairs[(pairs[:, 0] < cross) != (pairs[:, 1] < cross)]
+    if cross is None:
+        pairs = gd.lcc_pairs_window(r, rows, cols, cellSize, dThreshold,
+                                    memGB=memGB, nThreads=nThreads, verbose=False)
+    else:
+        # Only pairs with one source in each lattice count
+        pairs = gd.lcc_cross_pairs_window(r, rows, cols, cross, cellSize, dThreshold,
+                                          memGB=memGB, nThreads=nThreads, verbose=False)
     if len(pairs) == 0:
         return None, 0
     counts = gd.lcc_grid(r, rows, cols, pairs, cellSize, dThreshold, corrTolerance,
