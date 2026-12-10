@@ -237,7 +237,7 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
     (numPyVers <- as.numeric(substr(0, 4, x = gsub('Python|python| ', '', pyBaseVersion))))
     (numPyVers2 <- gsub('Python|python| ', '', pyBaseVersion))
     if ( zarr & numPyVers <= as.numeric(oldestPyVer) ){
-      (colaDir <- dirname(condaLists$python[grep(x = condaLists[, 'name'], envName)])) # new fix, avoid name var
+      (colaDir <- dirname(condaLists$python[which(condaLists[, 'name'] == envName)])) # new fix, avoid name var
         warning(paste0('   The current ', pyBaseVersion, ' version need to be updated.\n',
                      '   For this, please run the following commands and try setup_cola() again:\n',
                      '\n\treticulate::conda_remove(envname = "cola") \n',
@@ -258,7 +258,7 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
 
     ## Error: Env exists but empty -- prob broken uninstall
     if( envName %in% unlist(condaLists['name']) ){
-      (pyCola <- tryCatch( condaLists$python[grep(x = condaLists[, 'name'], envName)],
+      (pyCola <- tryCatch( condaLists$python[which(condaLists[, 'name'] == envName)],
         error = function (e) NULL)) # new fix, avoid name var
       if (!file.exists(pyCola)){
         message(paste0(' Uninstalling corrupt previous installation'))
@@ -321,7 +321,7 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
       colaexe <- condaLists$python[unlist(condaLists['name']) %in% envName]
       cat (sep = '', '    `', envName, '` conda environment installed in ', cola::adaptFilePath(colaexe), '\n')
       # (pyCola <- tryCatch( subset(condaLists, name == envName)$python, error = function (e) NULL) )
-      (pyCola <- tryCatch( condaLists$python[grep(x = condaLists[, 'name'], envName)],
+      (pyCola <- tryCatch( condaLists$python[which(condaLists[, 'name'] == envName)],
                            error = function (e) NULL)) # new fix, avoid name var
 
       (pyColaVersion <- tryCatch(system( paste0( pyCola, ' -V') , intern = TRUE), error = function(e) NULL))
@@ -333,7 +333,7 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
       #if ( pyVer2 != as.numeric( gsub('\\.', '', pyVer) ) ){
 
         #(colaDir <- dirname(subset(condaLists, name == envName)$python))
-        (colaDir <- tryCatch( dirname(condaLists$python[grep(x = condaLists[, 'name'], envName)]),
+        (colaDir <- tryCatch( dirname(condaLists$python[which(condaLists[, 'name'] == envName)]),
                              error = function (e) NULL)) # new fix, avoid name var
         warning(paste0('   We suggest you to a use the ', pyVer ,' Python version. \n',
                        '   To update your CoLa`s Python version, please run the following commands and try `setup_cola()` again:\n',
@@ -411,7 +411,7 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
 
           ## Confirm env name
           # (pyCola <- tryCatch( subset(condaLists, name == envName)$python, error = function (e) NULL) )
-          (pyCola <- tryCatch( condaLists$python[grep(x = condaLists[, 'name'], envName)],
+          (pyCola <- tryCatch( condaLists$python[which(condaLists[, 'name'] == envName)],
                                error = function (e) NULL)) # new fix, avoid name var
           if (is.null(pyCola)){
             envPath2Add <- dirname(dirname(possiblePy))

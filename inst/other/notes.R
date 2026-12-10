@@ -52,6 +52,7 @@ cola::cola_dss()
 # install.packages('C:/Users/gonza/Downloads/cola-main.zip', repos = NULL, type = 'win.binary')
 # devtools::install_local('C:/Users/gonza/Downloads/cola-main.zip')
 # devtools::install('N:/My Drive/git/cola') # from github folder
+# package. pak::pak('C:/Users/gonza/Downloads/cola-main.zip')
 
 
 shinyParallel::installShinyParallel('/home/shiny/colashiny/connecting-landscapes', max.sessions = 25)
@@ -107,6 +108,7 @@ library(cola)
 cola::cola_dss()
 
 devtools::source_url('https://github.com/connectingLandscapes/cola/blob/main/R/setup.R?raw=TRUE')
+url_git <- source('https://github.com/connectingLandscapes/cola/blob/main/R/setup.R?raw=TRUE')
 dss <- source('https://raw.githubusercontent.com/connectingLandscapes/cola/refs/heads/main/inst/app/app.R')
 dss
 "
