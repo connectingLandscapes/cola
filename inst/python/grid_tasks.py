@@ -131,6 +131,108 @@ def source_cells(rg, srcNodata, xy):
 
 
 # ---------------------------------------------------------------------------
+# Lattice sources
+# ---------------------------------------------------------------------------
+
+def habitat_nodata(hab, profile, upCRS='None'):
+    """
+    The habitat raster's no data value, after checking it is on the same
+    grid as the resistance grid (profile from raster_info()).
+    """
+    with rio.open(hab) as src:
+        same = (src.height == profile['height'] and src.width == profile['width'] and
+                tuple(src.transform)[:6] == tuple(profile['transform'])[:6])
+        nodata = src.nodata
+    if not same:
+        raise Exception('The habitat raster must have the same grid as the resistance raster.')
+    return nodata
+
+
+def read_habitat_window(hab, nodata, r0, r1, c0, c1):
+    """Rows r0:r1 and columns c0:c1 of the habitat raster as crk.py and
+    lcc.py read it in lattice mode (float32, no data as -9999)."""
+    with rio.open(hab) as src:
+        a = src.read(1, window=Window(c0, r0, c1 - c0, r1 - r0))
+    a = a.astype('float32')
+    if nodata != -9999:
+        if nodata is None:
+            a[a == 0] = -9999
+        elif np.isnan(nodata):
+            a[np.isnan(a)] = -9999
+        else:
+            a[a == nodata] = -9999
+    return a
+
+
+def weight_reader(hab, habNodata, rg, srcNodata, sMin, sMax, isSuit, width):
+    """getW(r0, r1): lattice weights of rows r0:r1, as habitat_weights()
+    gives them from the whole rasters."""
+    import lattice_sources as ls
+
+    def getW(r0, r1):
+        q = ls.rescale_habitat(read_habitat_window(hab, habNodata, r0, r1, 0, width),
+                               sMin, sMax, isSuit)
+        return ls.habitat_weights(q, read_window(rg, srcNodata, r0, r1, 0, width))
+    return getW
+
+
+def plan_lattice(a, rg, srcNodata, profile, dist, fraction, kind):
+    """
+    Lattice set-up for an HPC plan: weights read in strips, the real
+    reach from sample searches on windows, the spacing (a.spacing, or
+    suggested) and the pre-run report. Returns (getW, spacing, reach).
+    """
+    import lattice_sources as ls
+    H, W = profile['height'], profile['width']
+    cSize = profile['transform'][0]
+    habNodata = habitat_nodata(a.habitat, profile, a.crs)
+    getW = weight_reader(os.path.abspath(a.habitat), habNodata, rg, srcNodata, a.smin, a.smax,
+                         a.issuit, W)
+    rows, cols = ls.sample_habitat_cells(getW, (H, W), ls.REACH_SAMPLE, 0)
+    reach = ls.reach_from_cells(rows, cols,
+                                lambda r0, r1, c0, c1: read_window(rg, srcNodata, r0, r1, c0, c1),
+                                (H, W), cSize, dist)
+    rTyp = ls.typical_resistance_strips(lambda r0, r1: read_window(rg, srcNodata, r0, r1, 0, W),
+                                        getW, (H, W))
+    s, suggested = ls.parse_spacing(a.spacing, reach, cSize, fraction)
+    nValid, wTotal = 0, 0.0
+    for r0, r1 in ls.strip_rows((H, W)):
+        wb = getW(r0, r1)
+        nValid += int(np.count_nonzero(wb > 0))
+        wTotal += float(wb.sum(dtype=np.float64))
+    ls.report_stats(kind, a.npoints, nValid, wTotal, rTyp, dist, reach, s, suggested, cSize,
+                    fraction)
+    return getW, s, reach
+
+
+def add_lattice_args(s):
+    """Lattice-mode options of an HPC plan subcommand."""
+    s.add_argument('--habitat', help='habitat raster on the resistance grid (lattice mode, '
+                   'instead of --points)')
+    s.add_argument('--smin', type=float, help='lattice mode: lowest habitat value used')
+    s.add_argument('--smax', type=float, help='lattice mode: highest habitat value used')
+    s.add_argument('--issuit', default='Yes', help="lattice mode: 'Yes' if --habitat is "
+                   "suitability, 'No' if resistance")
+    s.add_argument('--npoints', type=float, help='lattice mode: number of random points modelled')
+    s.add_argument('--spacing', default='auto', help="lattice mode: spacing in cells, or 'auto'")
+
+
+def check_source_args(a):
+    """Exactly one of --points and --habitat; lattice mode needs its values."""
+    if (a.points is None) == (a.habitat is None):
+        raise Exception('Give either --points or --habitat.')
+    if a.habitat is not None and (a.smin is None or a.smax is None or a.npoints is None):
+        raise Exception('Lattice mode needs --smin, --smax and --npoints.')
+
+
+def change_strips(getK, getHalf, shape, band, maxValues=2**25):
+    """lattice_sources.change_strips(), as desktop lcc.py uses it."""
+    import lattice_sources as ls
+    return ls.change_strips(getK, getHalf, shape, band, maxValues)
+
+
+
+# ---------------------------------------------------------------------------
 # Planning
 # ---------------------------------------------------------------------------
 
@@ -175,18 +277,20 @@ def plan_crk_blocks(rows, cols, margin, shape, nTasks, availBytes):
     return blocks, wins, srcW
 
 
-def plan_pair_blocks(rows, cols, margin, shape, nTasks, nThreads, availBytes):
-    """Blocks of sources for the pair searches, as plan_crk_blocks()."""
+def plan_pair_blocks(rows, cols, margin, shape, nTasks, nThreads, availBytes, n=None):
+    """Blocks of sources for the pair searches, as plan_crk_blocks(); with
+    n, only sources 0..n-1 are searched (two-lattice runs)."""
     srcW = source_window(margin, shape)
     blocks, wins = plan_blocks(rows, cols, margin, shape, nTasks, availBytes,
-                               lambda b, w: pair_need(rows, cols, b, w, srcW, nThreads))
+                               lambda b, w: pair_need(rows, cols, b, w, srcW, nThreads), n)
     return blocks, wins, srcW
 
 
-def plan_blocks(rows, cols, margin, shape, nTasks, availBytes, needOf):
-    """Split sources into kd blocks, about one per task, then split blocks
-    in two until needOf(block, window) fits availBytes."""
-    n = len(rows)
+def plan_blocks(rows, cols, margin, shape, nTasks, availBytes, needOf, n=None):
+    """Split sources (0..n-1; all by default) into kd blocks, about one per
+    task, then split blocks in two until needOf(block, window) fits
+    availBytes."""
+    n = len(rows) if n is None else n
     cap = max(1, -(-n // max(1, nTasks)))
     blocks, wins, needs = gd.split_blocks(rows, cols, np.arange(n), cap, margin, shape,
                                           availBytes, needOf)
@@ -342,10 +446,12 @@ def check_done(workdir, tasks, nBlocks, kind='block'):
                         f'{",".join(map(str, tasks))}.')
 
 
-def sum_parts(workdir, shape, nBlocks, memGB=8, verbose=True, kind='block', dtype=np.float64):
+def sum_parts(workdir, shape, nBlocks, memGB=8, verbose=True, kind='block', dtype=np.float64,
+              blocks=None, name='sum_tmp.npy'):
     """
-    Add all block partials, in block order, into a raster-shaped array;
-    on disk (a memory map in workdir) if it does not fit memGB.
+    Add all block partials (or those in blocks), in block order, into a
+    raster-shaped array; on disk (a memory map workdir/name) if it does
+    not fit memGB.
     """
     H, W = shape
     if np.dtype(dtype).itemsize * H * W <= memGB * 2**30 / 2:
@@ -353,17 +459,19 @@ def sum_parts(workdir, shape, nBlocks, memGB=8, verbose=True, kind='block', dtyp
     else:
         if verbose:
             print('Summing on disk; the surface does not fit the memory budget', flush=True)
-        total = np.lib.format.open_memmap(os.path.join(workdir, 'sum_tmp.npy'), mode='w+',
+        total = np.lib.format.open_memmap(os.path.join(workdir, name), mode='w+',
                                           dtype=dtype, shape=(H, W))
     tic = time.perf_counter()
+    todo = range(nBlocks) if blocks is None else sorted(blocks)
+    nBlocks = len(todo)
     step = max(1, -(-nBlocks // 10))
-    for b in range(nBlocks):
+    for i, b in enumerate(todo):
         with np.load(part_path(workdir, b, kind)) as z:
             k, (r0, c0) = z['k'], z['off']
         if k.size:
             total[r0:r0 + k.shape[0], c0:c0 + k.shape[1]] += k
-        if verbose and ((b + 1) % step == 0 or b + 1 == nBlocks):
-            print(f'Merged {b + 1}/{nBlocks} blocks, {time.perf_counter() - tic:.1f} s',
+        if verbose and ((i + 1) % step == 0 or i + 1 == nBlocks):
+            print(f'Merged {i + 1}/{nBlocks} blocks, {time.perf_counter() - tic:.1f} s',
                   flush=True)
     return total
 
