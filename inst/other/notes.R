@@ -38,7 +38,7 @@ cola::setup_cola()
 cola::setup_cola(COLA_DATA_PATH = 'C:/cola/sessions', COLA_NCORES = 8, spyder = TRUE,
                    ask = FALSE, zarr = TRUE, dss = TRUE, cola2 = TRUE, earthranger = TRUE)
 
-cola::setup_cola()0
+cola::setup_cola()
 
 file.edit(file.path(Sys.getenv('HOME'), '.Renviron'))
 .rs.restartR()

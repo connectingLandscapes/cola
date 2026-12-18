@@ -228,7 +228,7 @@ server <- function(input, output, session) {
 
   if(COLA_DEBUG == 1){
     message(' == Debugging CoLa. You should not seen this == ')
-    updateTextInput( inputId = 'ee_ptspath', value = 'projects/gonzalezivan/assets/cola2/tiger50',
+    updateTextInput( inputId = 'ee_eeptspath', value = 'projects/gonzalezivan/assets/cola2/tiger50',
                      session = session, label = 'Layer to create in EE:', placeholder = 'projects/USER/assets/LAYER')
     updateTextInput( inputId = 'in_eefull_localpath', value = 'C:/cola/cola2/A1m1',
                      session = session, label = 'Local path:', placeholder = 'Local path')
@@ -275,9 +275,9 @@ server <- function(input, output, session) {
     updateTextInput( inputId = 'in_er_localpath', value = 'C:/cola/earthranger',
                      session = session, label = 'Local results path:', placeholder = '')
     ##
-    updateTextInput( value = 's.shp', placeholder = 'points.shp',
+    updateTextInput( value = 's.shp', placeholder = 'Similar to points.shp',
                      label = 'Point file name:', inputId = 'in_er_localshp')
-    updateTextInput(value = 'kde.tif', placeholder = 'KDEraster.tif',
+    updateTextInput(value = 'kde.tif', placeholder = 'Similar to raster.tif',
                     label = 'Raster file name:', inputId = 'in_er_localtif')
 
     updateCheckboxInput(label = 'Do KDE?', inputId = 'in_er_dokde', value = TRUE )
@@ -7377,22 +7377,38 @@ server <- function(input, output, session) {
           outshp <- paste0(gsub('.shp$', sessionIDgen(only3 = T), outshp), '.shp')
           shinyalert(html = TRUE, type = "warning",
                      title = "Layer exists",
-                     text = paste0(' Point file already exists. Using this one instead:',
+                     text = paste0(' Point file already exists. Using this one instead: ',
                                    outshp))
         }
-
+        outtif <- 0
         if(input$in_er_dokde){
           outtif <- file.path(input$in_er_localpath, input$in_er_localtif)
           if(file.exists(outtif)){
             outtif <- paste0(gsub('.tif$', sessionIDgen(only3 = T), outshp), '.tif')
             shinyalert(html = TRUE, type = "warning",
                        title = "Layer exists",
-                       text = paste0(' KDE raster file already exists. Using this one instead:',
+                       text = paste0(' KDE raster file already exists. Using this one instead: ',
                                      outtif))
           }
         }
 
         rv$log <- paste0(rv$log, ' Connecting to ER ... please wait');updateVTEXT(rv$log) # _______
+
+        if( input$in_er_crs == '' ){
+          shinyalert(html = TRUE, type = "warning",
+                     title = "CRS not defined",
+                     text = paste0('The script will estimate a flat projection with the form [326X] or',
+                                   ' [327X]. This projection might not be recognized in Google Earth engine',
+                                   ' if you plan to use CoLa2. If that happens, use the *_latlon.shp generated',
+                                   ' in this function. '))
+        }
+
+        er_crs <- 0
+        if(!input$in_er_crs == ''){
+          er_crs <- crs_df$crs_code[crs_df$label %in% input$in_er_crs]
+        }
+
+        cat(' Using ER CRS:', er_crs,  input$er_crs, '\n', sep = '')
 
         tStartER <- Sys.time()
         earthR <- earthRanger_py(
@@ -7405,7 +7421,9 @@ server <- function(input, output, session) {
           dateto = as.character(input$in_er_dateend),
           subject = input$in_er_subject,
           outtif = outtif,
+          crss = er_crs,
           outshp = outshp,
+          outshpll = paste0(tools::file_path_sans_ext(outshp), "_latlon.", tools::file_ext(outshp)),
           # outdir = input$in_er_localpath,
           dokde = (input$in_er_dokde & input$in_er_localtif != '' & input$in_er_localpath != ''),
           spatresinmeters = input$in_er_resmeters,
@@ -7417,14 +7435,20 @@ server <- function(input, output, session) {
         textElapER <- paste(round(as.numeric(tElapER), 2), attr(tElapER, 'units'))
 
         # The function worked.
-        cond  <- file.exists(outshp)
-        cond2 <- file.exists(outtif)
+        cond  <- tryCatch(file.exists(outshp), error = function(e) FALSE)
+        cond2 <- tryCatch(file.exists(outtif), error = function(e) FALSE)
 
         # Worked
         if(cond){
           shinyalert(html = TRUE, type = "success",
                      title = paste0("Earth Ranger connected!"),
                      text = paste0(' Request finished. Check your layers in ', input$in_er_localpath)
+          )
+          shinyalert(html = TRUE, type = "warning",
+                     title = paste0("Is your map empty? Check your projection"),
+                     text = paste0('Some projections can not be displayed correctly. ',
+                     'If this happens and your map is grey, consider using another projection for be used in this GUI. ',
+                     'Please open your layer in a external GIS software to validate your results. The ')
           )
 
           ## Import layer
@@ -7713,7 +7737,7 @@ server <- function(input, output, session) {
         (ee_scr_path <- ('C:/Users/gonza/AppData/Local/R/win-library/4.5/cola/sat_ts_fusion'))
       }
 
-      if (input$ee_ptspath == ''){
+      if (input$ee_eeptspath == ''){
         shinyalert(html = TRUE, type = "error",
                    title = paste0("No EE path provided"),
                    text = paste0(' Write your the feature EE path to be saved. Something like "projects/USERHERE/assets/MYFOLDER/MYLAYER')
@@ -7767,11 +7791,11 @@ server <- function(input, output, session) {
             intCMD <-  localPoints2ee_py(
               ee_project = input$in_ee_project,
               point_path = cola::adaptFilePath(file2upload),
-              ee_layer = input$ee_ptspath,
-              num_abs = input$ee_absloc,
+              ee_layer = input$ee_eeptspath,
+              num_abs = input$ee_numabs,
               # presence_col = NULL,
               # block_size = NULL,
-              abs_meth = 'background',
+              abs_meth = input$ee_absmet,
             )
 
             # cmdee <- paste(cola::adaptFilePath(py),
@@ -7780,8 +7804,8 @@ server <- function(input, output, session) {
             #                 #ee_scr_path,'/cml_uploadFeature.py ',
             #                 '--ee_project', input$in_ee_project,
             #                 '--point_path', cola::adaptFilePath(file2upload),
-            #                 '--ee_layer', input$ee_ptspath,
-            #                '--number_abs', input$ee_absloc
+            #                 '--ee_layer', input$ee_eeptspath,
+            #                '--number_abs', input$ee_numabs
             #                # , '--abs_method'
             #                # , '--block_size 1000' #'  2>&1'
             # )
@@ -7806,8 +7830,8 @@ server <- function(input, output, session) {
                          title = paste0("Task submitted"),
                          text = paste0(' Task submitted to Earth Engine. Please check your earth engine console <br>', taskid,
                                        'The next assets will be created: <br>',
-                                       input$ee_ptspath, '<br>',
-                                       input$ee_ptspath, '_box'
+                                       input$ee_eeptspath, '<br>',
+                                       input$ee_eeptspath, '_box'
                          )
               )
 
@@ -7943,6 +7967,48 @@ server <- function(input, output, session) {
 
   observeEvent(input$ee_localfile, {
     shinyjs::enable('ee_fcupload')
+      # input <- list(ee_localfile = 'C:/cola/earthranger/s.csv, EPSG:32733')
+
+    spatLayer <- input$ee_localfile
+    crslayer <- NULL
+    # if value CSV
+    if ( any( grep('\\.csv,', gsub(' ', '', input$ee_localfile)) ) ){
+      layerinfo <- strsplit(gsub(' ', '', input$ee_localfile), ',')[[1]]
+      spatLayer <- layerinfo[1]
+      crslayer <- layerinfo[2]
+    }
+
+    if( file.exists(spatLayer)){
+
+      initLayers <- tryCatch(st_layers(spatLayer), error = function(e) {data.frame(name = 'NA')})
+      # input <- list(ee_localfile = 'C:/cola/earthranger/s.shp')
+      fiveRows <- tryCatch(read_sf(spatLayer,
+                          query = paste0("SELECT * FROM ",initLayers$name," LIMIT 10")),
+                          error = function(e) NULL)
+
+      if(is.null(fiveRows)){
+        shinyalert(
+          html = TRUE, type = "error",
+          title = paste0("Can't open the layer"),
+          text = paste0("Check if this a valid point layer, and try a different file:\n",
+                        input$ee_localfile))
+
+      } else {
+        binCols <- apply(fiveRows, 2, function(x)
+          all(x %in% c(0, 1))
+          )
+
+        selCols <- colnames(fiveRows)[binCols]
+        if(length(selCols) == 0){
+          selCols <- c('preabs (to create)' = 'preabs')
+        }
+
+        updateSelectizeInput(session, inputId = 'ee_preabsfield',
+                             choices = selCols,
+                             selected = selCols[1], server = TRUE)
+      }
+
+    }
   })
 
   # SRV EE export -----
@@ -9429,6 +9495,10 @@ server <- function(input, output, session) {
                        choices = c("", crs_df$label),
                        selected = NA, server = TRUE)
 
+  updateSelectizeInput(session, inputId = 'in_er_crs',
+                       choices = c("", crs_df$label),
+                       selected = NA, server = TRUE)
+
   ## folder mosaic button
   isolate({
     observeEvent(
@@ -9846,7 +9916,7 @@ server <- function(input, output, session) {
 
     cmdee <- paste0(cola::adaptFilePath(py), ' ', ee_scr_path,'/cml_covsExtraction.py ',
                     input$in_ee_project, ' ',
-                    cola::adaptFilePath(input$ee_localfile), ' ', input$ee_ptspath,
+                    cola::adaptFilePath(input$ee_localfile), ' ', input$ee_eeptspath,
                     ' ', input$in_eeabs,'  2>&1')
     #cmdee <- '/home/shiny/.local/share/r-miniconda/envs/cola/bin/python /srv/shiny-server/cola2/in_ee_connect.py gonzalezivan colaHRI2025081304123905 2>&1'
     # C:\\Users\\gonza\\AppData\\Local\\r-miniconda\\envs\\cola\\python.exe C:\\cola\\cola2\\in_ee_connectEE.py C:\\cola\\colaHRI202508130412390.csv
@@ -10361,12 +10431,19 @@ if (FALSE){ # if FALSE
               bsTooltip(id = 'in_ee_connect', title = 'Check connection with Earth engine', placement = 'top'),
               bsTooltip(id = 'ee_userquota', title = 'Username'),
               bsTooltip(id = 'ee_quota', title = 'Check quota'),
-              bsTooltip(id = 'ee_ptspath', title = 'Name and path of GEE feature file to be written', placement = 'top'),
-              bsTooltip(id = 'ee_localfile', title = 'Spatial files to be uploaded into Google Earth Engine', placement = 'top'),
-              bsTooltip(id = 'ee_absloc', title = 'Number of absences to simulate, either as number of percentage of the existing points. Requiers the % symbol if is percentage (80 or 100%)'),
+
+              bsTooltip(id = 'ee_eeptspath', title = 'Name and path of GEE feature file to be written', placement = 'top'),
+              bsTooltip(id = 'ee_localfile', title = 'Spatial files to be uploaded into Google Earth Engine. If is not diplayed correctly, it would have a specific projection not recognized in GEE. Consider using a different projection.', placement = 'top'),
+              bsTooltip(id = 'ee_absmet', title = 'Method to simulate absences', placement = 'top'),
+              bsTooltip(id = 'ee_numabs', title = 'Number of absences to simulate, either as number of percentage of the layer points. Requiers the % symbol if is percentage (80% or 100%)'),
+              bsTooltip(id = 'ee_blocksize', title = 'Pixel size in meters, if the absences simulation method is Blocks or Environmental'),
+
+              bsTooltip(id = 'ee_preabsfield', title = paste0('Column with the training data (0, 1). If no columns has 1-0, then a "preabs" is created and assigns 1 to all the features.',
+                                                              ' This condition requires the user to simulate absences, and an equal number of points are suggested'), placement = 'top'),
+
               bsTooltip(id = 'ee_buffabsloc', title = 'Distance to be applied as buffer in degrees. Use the same number in the *Extraction* module'),
               bsTooltip(id = 'filein', title = 'Select the spatial file (.shp, .gpkg, or .csv). If CSV is used, add a coma and EPSG code next (e.g. C:/path/file.csv,EPSG:4326)'),
-              bsTooltip(id = 'ee_fcupload', title = 'Upload file to Earth Engine', placement = 'top'),
+              bsTooltip(id = 'ee_fcupload', title = 'Upload file to Earth Engine. If the layer is not displayed correctly on the map, it might have a specific projection not recognized in GEE. Is adviced to use a differen projection.', placement = 'top'),
 
               #bsTooltip(id = 'in_eeloadcovs', title = 'File with parameters', placement = 'top'),
               bsTooltip(id = 'in_eeloadcovssample', title = 'Load sample file', placement = 'top'),
@@ -10499,6 +10576,7 @@ if (FALSE){ # if FALSE
               bsTooltip(id = 'in_er_subject', title = 'Species or subjects to query from the database', placement = 'bottom'),
               bsTooltip(id = 'in_er_localpath', title = 'Folder to store the the downloaded data. If not specified, layers will be saved in your CoLa folder', placement = 'bottom'),
               bsTooltip(id = 'in_er_localshp', title = 'Filename of the point layer. Not include folder. If not provided, a automatic name is given.', placement = 'bottom'),
+              bsTooltip(id = 'in_er_crs', title = 'Projected coordinate system of point layer. If empty, estimates UTM projection based on the points centroid', placement = 'top'),
               bsTooltip(id = 'in_er_localtif', title = 'Filename of the raster layer. Not include folder. If not provided, a automatic name is given.', placement = 'bottom'),
               bsTooltip(id = 'in_er_resmeters', title = 'Pixel size in meters of the KDE', placement = 'bottom'),
               bsTooltip(id = 'in_er_dokde', title = 'Create Kernel Density Estimate (KDE)?', placement = 'bottom', trigger = "hover"),
@@ -10695,14 +10773,14 @@ if (FALSE){ # if FALSE
 
               fluidRow(
                 column(width = 2,
-                       #style = "padding-left:0px; padding-right:0px;",
+                       style = "padding-left:5px; padding-right:5px;",
                        textInput(width = "100%",
                                  value = '',
                                  placeholder = 'Organisation server URL',
                                  label =  'Server:',
                                  'in_er_server')),
                 column(width = 2,
-                       #style = "padding-left:0px; padding-right:0px;",
+                       style = "padding-left:5px; padding-right:5px;width: 8%;",
                        textInput(width = "100%",
                                  value = '',
                                  placeholder = 'Username',
@@ -10710,7 +10788,7 @@ if (FALSE){ # if FALSE
                                  'in_er_username')),
 
                 column(width = 1,
-                       #style = "padding-left:0px; padding-right:0px;",
+                       style = "padding-left:5px; padding-right:5px;width: 8%;",
                        textInput(width = "100%",
                                  value = '',
                                  placeholder = '***',
@@ -10718,7 +10796,7 @@ if (FALSE){ # if FALSE
                                  'in_er_pwd')),
 
                 column(width = 1,
-                       #style = "padding-left:0px; padding-right:0px;",
+                       style = "padding-left:5px; padding-right:5px;",
                        dateInput(
                          inputId = "in_er_datestart",
                          label = "Start date:",
@@ -10733,7 +10811,7 @@ if (FALSE){ # if FALSE
                        )),
 
                 column(width = 1,
-                       #style = "padding-left:0px; padding-right:0px;",
+                       style = "padding-left:5px; padding-right:5px;",
                        dateInput(
                          inputId = "in_er_dateend",
                          label = "Final date:",
@@ -10747,7 +10825,8 @@ if (FALSE){ # if FALSE
                          autoclose = TRUE # Close calendar after selection
                        )),
 
-                column(width = 2, # style = "width: 12.5%;",   # 1.5 / 12 * 100
+                column(width = 1,
+                       style = "padding-left:3px; padding-right:2;width: 8%;", # 1.5 / 12 * 100
                        textInput(width = "100%",
                                  value = '',
                                  placeholder = 'Subject group as Earth Ranger',
@@ -10755,11 +10834,14 @@ if (FALSE){ # if FALSE
                                  'in_er_subject')
                        # , selectInput('temp', label = 'Subject group (2):', choices = c('GroupA', 'GroupB', 'Groupc'))
                 ),
+                column(2,  style = "padding-left:0px; padding-right:2px; width: 22%",
+                       selectizeInput("in_er_crs", "Select CRS:", choices = NULL)),
+                # 3.8%
 
-                column(1,   style = "padding-top:15px; "   # 1.5 / 12 * 100
-                       , checkboxInput(label = 'Do KDE?', inputId = 'in_er_dokde')),
+                column(1,   style = "padding-left:2px; padding-right:0px; padding-top:20px; "  #  width: 12%;  1.5 / 12 * 100
+                       , checkboxInput(label = 'Do KDE?', value = FALSE, inputId = 'in_er_dokde')),
 
-                column(2, #style = "padding-left:0px; padding-right:0px;",
+                column(1, style = "padding-left:0px; padding-right:0px; width: 10%;", #12.5
                        numericInput(width = "100%",min = 0, max = 99999,
                                     step = 1, value = 10000,
                                     label =  'KDE meters:',
@@ -10768,23 +10850,25 @@ if (FALSE){ # if FALSE
 
               # next row
               fluidRow(
-                column(1,   style = "padding-top:15px; "   # 1.5 / 12 * 100 width: 12.5%;
+                column(1,   style = "padding-top:15px; padding-left:20px; padding-right:0px; "   # 1.5 / 12 * 100 width: 12.5%;
                        , checkboxInput(label = 'Specify folder', inputId = 'in_er_savedir', value = FALSE)),
-                column(1, style = "padding-top:25px; padding-bottom:5px;" # padding-:5px; padding-right:5px;
+                column(1, style = "padding-left:1px; padding-right:20px; padding-top:25px; padding-bottom:5px;" # padding-:5px; padding-right:5px;
                        , shinyDirButton( id = 'folderer',
                                          label = 'Select a folder', title = 'Please select a folder',
                                          multiple = FALSE)),
-                column(2, textInput(width = "100%",  placeholder = 'Local path', value = tempFolder,
+                column(2,  style = "padding-left:20px; padding-right:10px;  width: 20.8%; ",
+                       textInput(width = "100%",  placeholder = 'Local path', value = tempFolder,
                                     label = 'Local results path:', inputId = 'in_er_localpath') ),
-                column(2, textInput(width = "100%", value = '', placeholder = 'points.shp',
+                column(2 #, style = "padding-left:20px; padding-right:5px; "
+                       , textInput(width = "100%", value = '', placeholder = 'points.shp',
                                     label = 'Point file name:', inputId = 'in_er_localshp') ),
                 column(2, textInput(width = "100%", value = '', placeholder = 'KDEraster.tif',
                                     label = 'Raster file name:', inputId = 'in_er_localtif') ),
-                column(2, style = "padding-top:15px;", # width: 12.5%  1.5 / 12 * 100
+                column(2, style = "padding-top:15px;padding-left:5px; padding-right:5px;", # width: 12.5%  1.5 / 12 * 100
                        radioButtons(label = 'Import KDE to CoLa as:', inputId = 'in_er_loadcola',
                                     choices  = c('No','Resistance', 'Kernels'),
                                     selected = 'No', inline = TRUE) ),
-                column(1, style = "padding-top:20px;"   # width: 12.5%;  1.5 / 12 * 100
+                column(1, style = "padding-top:20px; padding-left:5px;"   #   1.5 / 12 * 100
                        #, style = "padding-left:-35px; padding-right:0px; padding-top:20px; padding-bottom:5px;"
                        #, style = "padding-top:10px; padding-bottom:0px;" # padding-left:10px; padding-right:10px;
                        , actionButton(width = "100%", label = 'Get data', 'in_er_go'))
@@ -10877,48 +10961,81 @@ if (FALSE){ # if FALSE
                          title = "Create feature collection and bounding box from local layer", status = "info", collapsed = FALSE
                          ,
                          ###
-                         column(2, style = "padding-left:10px; padding-right:20px; padding-top:25px; padding-bottom:1px;",
-                                shinyFilesButton(
-                                  id = 'filein', label = 'Select file',
-                                  title = 'Please select a file', multiple = FALSE)),
-                         column(7, textInput(width = "100%", value = '', placeholder = 'Local file path:',
-                                             label = 'Local points file path:', inputId = 'ee_localfile')
+                         fluidRow(
+                           column(2,
+                                  style = "padding-left:35px; padding-right:20px; padding-top:25px; padding-bottom:1px;",
+                                  shinyFilesButton(
+                                    id = 'filein', label = 'Select file',
+                                    title = 'Please select a file', multiple = FALSE)),
+                           column(5,
+                                  style = "padding-left:0px; padding-right:20px;",
+                                  textInput(width = "100%", value = '', placeholder = 'Local file path',
+                                               label = 'Local points file path:', inputId = 'ee_localfile')
+                           ),
+                           column(3,
+                                  style = "padding-left:0px; padding-right:20px;",
+                                  selectizeInput(
+                                    selected =  'None (preabs)', label = 'Presence column:',
+                                    choices = c('None (preabs)' = 'none'),
+                                    inputId = 'ee_preabsfield')
+                           ),
+                           column(2,
+                                  style = "padding-left:0px; padding-right:20px;",
+                                  numericInput(width = "100%",min = 0, max = 99999, step = 1, value = 0,
+                                               #value = 'projects/gonzalezivan/assets/cola/name',
+                                               label =  'Degrees buffer:', inputId = 'ee_buffabsloc')
+                           )
                          ),
-                         column(3,
-                                style = "padding-left:0px; padding-right:5px;",
-                                numericInput(width = "100%",min = 0, max = 99999, step = 1, value = 0,
-                                             #value = 'projects/gonzalezivan/assets/cola/name',
-                                             label =  'Degrees buffer:', inputId = 'ee_buffabsloc')
-                         ),
+
                          # next col
-                         #fluidRow(
-                         column(width = 9,
-                                textInput(width = "100%", inputId = 'ee_ptspath',
-                                          #value = 'projects/gonzalezivan/assets/cola/name',
-                                          placeholder = 'projects/USER/assets/LAYER',
-                                          label =  'Layer to create in EE:')
-                         ),
-                         column(width =3,
-                                numericInput(width = "100%",min = 0, max = 9999, step = 1, value = 0,
-                                             #value = 'projects/gonzalezivan/assets/cola/name',
-                                             label =  'Local absences (% of pres.):', inputId = 'ee_absloc')
-                                # radioButtons( inline = TRUE, label = "Units",
-                                #   inputId = "ee_uplbuffunits", choices = list( #"Meters" = 'meters', "Degrees" = 'degrees')
-                                # style = "padding-left:5px; padding-right:0px;",
-                                # div(style = "margin-top: -30px"),
-                                # div(style = "margin-top: 50px")
-                                #)
-                         ), # FR
-                         actionButton(width = "100%", #class = "btn-primary btn-lg",
-                                      label = HTML("Upload points"), 'ee_fcupload',
-                                      style="text-align: center;vertical-align: center")
-                         # actionButton("h2rsample", HTML("Load<br/>sample data"), icon = icon("upload")))
+                         fluidRow(
+                           column(width = 5, style = 'width: 40%;padding-right:10px;',
+                                  textInput(width = "100%", inputId = 'ee_eeptspath',
+                                            #value = 'projects/gonzalezivan/assets/cola/name',
+                                            placeholder = 'projects/USER/assets/LAYER',
+                                            label =  'Layer to create in EE:')
+                                  ),
+
+                           column(width = 2, style = 'width: 20%;padding-left:0px; padding-right:10px;',
+                                  numericInput(width = "100%",min = 0, max = 9999, step = 1, value = 0,
+                                               #value = 'projects/gonzalezivan/assets/cola/name',
+                                               label =  'Absences (% or #):', inputId = 'ee_numabs')
+                                  ),
+                           column(width = 2, style = "width: 20%;padding-left:0px; padding-right:10px;",
+                                  selectizeInput(inputId = 'ee_absmet',
+                                    selected =  'None', label = 'Absences method:',
+                                    choices = c('None' = 'None', 'Background' = 'background',
+                                                'Blocks' = 'blocks', 'Environmental' = 'environmental')
+                                    )),
+
+                           column(width = 2, style = 'width: 20%;padding-left:0px;',
+                                  numericInput(width = "100%", min = 0, max = 9999, step = 1, value = 1,
+                                               #value = 'projects/gonzalezivan/assets/cola/name',
+                                               label =  'Block size:', inputId = 'ee_blocksize')
+                                )
+                                  # radioButtons( inline = TRUE, label = "Units",
+                                  #   inputId = "ee_uplbuffunits", choices = list( #"Meters" = 'meters', "Degrees" = 'degrees')
+                                  # style = "padding-left:5px; padding-right:0px;",
+                                  # div(style = "margin-top: -30px"),
+                                  # div(style = "margin-top: 50px")
+                                  #)
+                           ), # FR
+                           fluidRow(
+                             column(1, style = "width: 5%;"),
+                             column(10,
+                                    actionButton(width = "100%", #class = "btn-primary btn-lg",
+                                                 label = HTML("Upload points"), 'ee_fcupload',
+                                                 style="text-align: center;vertical-align: center")
+                             ),
+                             column(1, style = "width: 5%;")
+                           ) # FR
+                           # actionButton("h2rsample", HTML("Load<br/>sample data"), icon = icon("upload")))
                        ) # close box
-                ), # column
+                ), # FR
 
                 column(width = 4, leaflet::leafletOutput("ll_map_eeu", height = '250px') %>% #, height = '50%' height = "auto" (like "100%", "400px", "auto")
                          shinycssloaders::withSpinner(color="#0dc5c1") ),
-              ), #FR
+              ), #fluid page
 
 
 
@@ -11047,10 +11164,10 @@ if (FALSE){ # if FALSE
                 )
               ), # close box
 
+              # SKIP EE full workflow ------------
               ### SKIP the modules part
               # tabsetPanel(
               #   type = "pills",
-              #   # EE full workflow ------------
               #   tabPanel( "Complete",
               #     ), # close tab panel
               #     # EE modules -------
@@ -11449,6 +11566,8 @@ if (FALSE){ # if FALSE
               #       ) # box
               #     )  # close tabpanel
               #   ), # close tsp
+            # SKIP EE full workflow ------------
+
               ## Disable modules
 
               # EE Mosaic tifs  ---------
@@ -11490,7 +11609,6 @@ if (FALSE){ # if FALSE
                                        choices = NULL) ),
 
               ) # box
-
             ) # Fluid page
           ), # tabItem
 
@@ -11688,11 +11806,11 @@ if (FALSE){ # if FALSE
               #column(2, selectInput("in_edi_rs", "Source layer:", '50', choices = '')),
               # column(2, textInput('name_edi', label = 'New layer name:', value = "",
               #           width = '100%', placeholder = 'NameOfNewLayertoCreate')),
-              column(1, div(style = "margin-top: 20px"),
+              column(1, style = "padding-top:20px; ",
                      actionButton("edi", HTML("Add vals"), icon = icon("plus"))),
               column(1, div(style = "margin-top: 20px"),
                      actionButton("rpl", HTML("Replace vals"), icon = icon("repeat"))),
-              column(1, div(style = "margin-top: 20px"),
+              column(1, style = "padding-top:20px; padding-left:20px; ",
                      downloadButton('editifDwn', 'Download'))
 
             ),
@@ -11744,7 +11862,7 @@ if (FALSE){ # if FALSE
               # column(2, textInput('name_edi', label = 'New layer name:', value = "",
               #           width = '100%', placeholder = 'NameOfNewLayertoCreate')),
               column(1, div(style = "margin-top: 20px"), actionButton("points_py", "Create points", icon = icon("play"))),
-              column(1, div(style = "margin-top: 20px"), downloadButton('ptsDwn', 'Download'))
+              column(1, style = "padding-top:20px; padding-left:20px; ", downloadButton('ptsDwn', 'Download'))
             ),
             leaflet::leafletOutput("ll_map_points", height = "600px") %>%shinycssloaders::withSpinner(color="#0dc5c1"),
 
@@ -12021,7 +12139,7 @@ if (FALSE){ # if FALSE
                      #           width = '100%', placeholder = 'Name new layer')
               ),
               column(1, actionButton("lcc", "Get corridors", icon = icon("play")),
-                     actionButton("lcc2", "Run heavy)", icon = icon("play"))),
+                     actionButton("lcc2", "Run (heavy)", icon = icon("play"))),
               column(1, downloadButton('lccDwn', 'Download'))
 
             ),

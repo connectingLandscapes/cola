@@ -15,10 +15,13 @@ import pandas as pd
 import geopandas as gpd
 import json
 from shapely.geometry import Point, box
-from sat_ts_fusion import eecolatools as ect
 import os
 from pathlib import Path
 import argparse
+from sat_ts_fusion import eecolatools as ect
+
+
+#%%
 
 # =============================================================================
 # 0. ARGUMENT PARSING
@@ -41,13 +44,14 @@ def parse_args():
     p.add_argument('--abs_method',  type=str, required=False,
                    help='Method for creating absences: background, blocks, environmental'
                    'similarity')
-    p.add_argument('--block_size',  type=str, required=False,
+    p.add_argument('--block_size',  type=int, required=False, default=10000,
                    help='Block size to create absences. Default 10km if not provided')
 
     return p.parse_args()
 
 args = parse_args()
 
+#%%
 # =============================================================================
 # 1. DERIVED PARAMETERS
 # =============================================================================
@@ -80,7 +84,22 @@ def ensure_folder(path):
     except ee.EEException:
         ee.data.createAsset({"type": "FOLDER"}, path)
         print(f"Folder created: {path}")
-        
+#
+#        
+def remove_duplicates(data, grain_size):
+    # Select one occurrence record per pixel at the chosen spatial resolution
+    random_raster = ee.Image.random().reproject('EPSG:4326', None, grain_size)
+    rand_point_vals = random_raster.sampleRegions(
+        collection=ee.FeatureCollection(data), geometries=True
+    )
+    return rand_point_vals.distinct('random')
+#
+#
+def explode_multipoints(geom):
+    if geom.geom_type == 'MultiPoint':
+        return list(geom.geoms)
+    return [geom]
+
 
 # import os
 # os.chdir('N:/My Drive/git/cola/inst/ee')
@@ -153,11 +172,7 @@ def main() -> None:
         # Convert MULTIPOINT to individual POINT features
         from shapely.geometry import MultiPoint
         #
-        def explode_multipoints(geom):
-            if geom.geom_type == 'MultiPoint':
-                return list(geom.geoms)
-            return [geom]
-        # gdf0 = explode_multipoints(gdf0)
+        gdf0 = explode_multipoints(gdf0)
     #
     gdf = gdf0.explode(index_parts=False)
     #
@@ -169,8 +184,9 @@ def main() -> None:
         # type( gdf )
         gdf[presence_col] = 1 
         print (  f' Creating the missing presence/absence column. Creating "{presence_col}" column, assigning 1 to all features')
-        # 
+    # 
     #
+    #%%
     if 'year' not in gdf.columns:
         #gdf = gdf.assign(preabs=1)
         print (  ' WARNING: "year" column not found. The script will not continue')
@@ -199,29 +215,39 @@ def main() -> None:
             # bounds = ee.Geometry.Rectangle([minx, miny, maxx, maxy])
             # refimage = ee.Image("USGS/SRTMGL1_003").clip(bounds)
             # extabs = refimage.sample(scale=30, numPixels=percabs, geometries=True)
+            print (  f' Creating {str(numabs)} absences, assigning 0 to all new features in the "{presence_col}" column')
+            print('Simulating using method:', abs_method)
             from shapely.geometry import Polygon
+            pol = gpd.GeoSeries([Polygon([(minx, miny), (maxx, miny), (maxx, maxy), (minx, maxy)])])
+
             # x = 3, 4; y = -1, 1
             # s = gpd.GeoSeries([Polygon([(3, -1), (4, -1), (4, 1), (3, 1)])])
             if abs_method == 'background':
-                0
+                extabs = pol.sample_points(size = numabs )
+                abspts = gpd.GeoDataFrame(geometry=extabs, crs=gdf.crs).explode(index_parts=True)
+                abspts[presence_col] = 0
+                abspts['year'] = min(gdf['year'])
+                print (  ' Assiging' + str(min(gdf['year']) ) +' as absences year')
+                gdf = pd.concat([gdf, abspts], ignore_index=True)#.fillna('NA')
+                # type(gdf)
+                # abspts.plot()
+                # gdf2.plot(c=gdf2['preabs']+1) 
+            #
             elif abs_method == 'blocks':
-                1
+                ee_data_raw = geemap.geopandas_to_ee(gdf)
+                # block_size = 1000
+                gdf2 = remove_duplicates(ee_data_raw, block_size)
+                print('Original data size:', ee_data_raw.size().getInfo())
+                print('Final data size:', gdf2.size().getInfo())
+                gdf = gdf2
+            #
             elif abs_method == 'environmental':
                 2
+                
             #
-            print (  f' Creating {str(numabs)} absences, assigning 0 to all new features in the "{presence_col}" column')
-            pol = gpd.GeoSeries([Polygon([(minx, miny), (maxx, miny), (maxx, maxy), (minx, maxy)])])
-            extabs = pol.sample_points(size = numabs )
-            abspts = gpd.GeoDataFrame(geometry=extabs, crs=gdf.crs).explode(index_parts=True)
-            abspts[presence_col] = 0
-            abspts['year'] = min(gdf['year'])
-            print (  ' Assiging' + str(min(gdf['year']) ) +' as absences year')
-            gdf = pd.concat([gdf, abspts], ignore_index=True)#.fillna('NA')
-            # type(gdf)
-            # abspts.plot()
-            # gdf2.plot(c=gdf2['preabs']+1) 
-            gdf.to_file(shapefile_path.replace(".shp", "and" + str(numabs) + "simabs.shp") )
-            print (  ' Writing file ')
+            new_name = shapefile_path.replace(".shp", "and" + str(numabs) + "simabs.shp")
+            gdf.to_file( new_name )
+            print (  f' Writing local file with absences: {new_name}')
         #    
         # Convert it into geo-json 
         json_df = json.loads(gdf.explode(index_parts=False).to_json())
@@ -245,7 +271,7 @@ def main() -> None:
         task_config = {
             'collection': ee_object, 
             'description':'Uploading shapefile', # + ee_layer, #+ hapefile_path,
-            'assetId': ee_layer.replace('.shp', '')
+            'assetId': 'projects/gonzalezivan/assets/demo/er_points_abs_block' # ee_layer.replace('.shp', '')
         }
         #
         box_tax_config = {

@@ -4265,6 +4265,7 @@ catandcapt <- function( comm, argss, log_file = NULL, docat = TRUE ) {
 #' @param dateto String. Date-to, format YYYY-mm-dd
 #' @param subject String. The subject group to analyse (species + study area, as defined in EarthRanger)
 #' @param outshp String. Output full UTM shapefile name
+#' @param crs String. Projection code. If empty string or NULL, is ignored. Default is estimated from shapefile points 'EPSG:32[ABC]'
 #' @param outshpll String. Output full latlon shapefile name
 #' @param outtif String. Output full raster file name
 #' @param spatresinmeters String. Raster resolution in meters of the Kernel density estimation (KDE)
@@ -4286,7 +4287,8 @@ earthRanger_py <- function(
     subject,
     outtif,
     outshp,
-    outshpll,
+    crss = '""',
+    outshpll = NULL,
     dokde = 0,
     spatresinmeters = 10000,
     show_cml = TRUE, show_result = TRUE,
@@ -4298,6 +4300,10 @@ earthRanger_py <- function(
   if( !file.exists(pyscript)){
     stop('Script not found')
   }
+  # if( is.null(outshpll)){
+  #   outshpll <- paste0(tools::file_path_sans_ext(outshp),
+  #                      ".", tools::file_ext(outshp))
+  # }
 
   if( dokde %in% c(1, TRUE)){
     dokde <- 1
@@ -4316,6 +4322,7 @@ earthRanger_py <- function(
     '--subject', subject,
     '--outtif', outtif,
     '--outshp', outshp,
+    if (!is.null(crss)) c('--crs', crss),
     if (!is.null(outshpll)) c('--outshplatlon', outshpll),
     '--dokde', dokde,
     '--spatresinmeters', spatresinmeters)

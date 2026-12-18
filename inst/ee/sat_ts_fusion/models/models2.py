@@ -462,7 +462,7 @@ def filter_variables_by_vif(dataframe, threshold=10):
         max_vif = max(vif_values)
         if max_vif < threshold:
             break
-        print(f'Removing '{remaining_columns[max_vif_index]}' with VIF {max_vif:.2f}')
+        print(f"Removing '{remaining_columns[max_vif_index]}' with VIF {max_vif:.2f}")
         del remaining_columns[max_vif_index]
     filtered_data = dataframe[remaining_columns]
     bands = filtered_data.columns.tolist()

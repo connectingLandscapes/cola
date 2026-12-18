@@ -63,6 +63,7 @@ def parse_args():
     p.add_argument('--dateto', type=str,  required=True,help='Final date, format YYYY-mm-dd')
     p.add_argument('--subjectgroup',  type=str, required=True, help = 'The subject group to analyse (species + study area, as defined in EarthRanger)')
     p.add_argument('--outshp', type=str, required=True, help = 'Local full file name where projected points will be saved')
+    p.add_argument('--crs', type=str, required=False, default=None, help = 'CRS code to project the points')
     p.add_argument('--outshplatlon', type=str, required=False, default=None, help = 'Local full file name where latlon points will be saved')
     p.add_argument('--outtif', type=str, required=True, help = 'Local file full name where KDE raster will be saved')
     p.add_argument('--dokde',  type=int, required=True,
@@ -80,6 +81,7 @@ DATE_FROM = args.datefrom
 DATE_TO = args.dateto
 SUBJECT_GROUP = args.subjectgroup
 OUTPUT_SHP = args.outshp
+CRS = args.crs
 OUTPUT_SHPLL = args.outshplatlon
 OUTPUT_TIF = args.outtif
 KDE_RES_M = args.spatresinmeters
@@ -148,14 +150,15 @@ def _ensure_wgs84(gdf):
 #    We auto-detect the appropriate UTM zone from the data centroid.
 # =============================================================================
 
-def reproject_utm(gdf):
+def reproject_utm(gdf, crs = None):
     """Reproject a WGS84 GeoDataFrame to the appropriate UTM zone."""
-    centroid = gdf.geometry.unary_union.centroid
-    lon, lat  = centroid.x, centroid.y
-    zone      = int((lon + 180) / 6) + 1
-    epsg      = f"EPSG:{'326' if lat >= 0 else '327'}{zone:02d}"
-    print(f"  Reprojecting to {epsg}")
-    return gdf.to_crs(epsg), epsg
+    if crs is None or crs == '' or crs == 'None' or crs == '0' :
+        centroid = gdf.geometry.unary_union.centroid
+        lon, lat  = centroid.x, centroid.y
+        zone      = int((lon + 180) / 6) + 1
+        crs      = f"EPSG:{'326' if lat >= 0 else '327'}{zone:02d}"
+    print(f"  Reprojecting to {crs}")
+    return gdf.to_crs(crs), crs
 
 
 # =============================================================================
@@ -226,7 +229,7 @@ def export_kde_raster(gdf, epsg, out_tif, name, resolution_m=500):
     # Create the directory and any missing parent directories
     os.makedirs(dir_name, exist_ok=True)
     #
-    print("   Calculating KDE")
+    print(" Calculating KDE")
     if os.path.isfile(path):
         print("File exists and is a regular file. Addind _1.tif as prefix")
         path = path.replace('.tif', '_1.tif')
@@ -276,7 +279,7 @@ def export_kde_raster(gdf, epsg, out_tif, name, resolution_m=500):
     ) as dst:
         dst.write(density, 1)
 
-    print(f"  Habitat suitability raster → {path}  ({ncols}×{nrows} px at {resolution_m} m)")
+    print(f"   Habitat suitability raster → {path}  ({ncols}×{nrows} px at {resolution_m} m)")
     return path
 
 
@@ -305,7 +308,7 @@ def main():
         colyy = [c for c in geocols if c.startswith("recorded_a")]
         gdf['year'] = gdf[colyy].apply(lambda r: r.astype(str).str[:4].astype(int)) 
 
-        gdf_utm, epsg = reproject_utm(gdf)
+        gdf_utm, epsg = reproject_utm(gdf, CRS)
                 
         # Export CoLa-ready inputs
         try:
@@ -331,18 +334,16 @@ def main():
         print(f"""
 {"═" * 60}
  Done. CoLa inputs ready:
-  Source points shapefile: {shp_path}""")
+   Source points shapefile: {shp_path}""")
         if OUTPUT_SHPLL is not None:
-            print(f"""Source lat-lon points shapefile: {shpll_path}""")
-      
-        if DO_KDE == 1:
+            print(f"""   Source lat-lon points shapefile: {shpll_path}""")
+        if DO_KDE == 1 and OUTPUT_TIF != "" and OUTPUT_TIF != 0:
             try:
                 OUTPUT_TIF = args.outtif
                 tif_path = export_kde_raster(gdf_utm, epsg, OUTPUT_TIF, safe_name, KDE_RES_M)
                 # print(f"Habitat suitability raster : {OUTPUT_TIF}")
             except: 
                 print("Could not save raster to %s ", OUTPUT_TIF)
-        #
         #
         print("═" * 60 + "\n")
 

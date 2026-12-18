@@ -234,7 +234,7 @@ filtered_gdf = gdf[
 
 # Convert GeoDataFrame to Earth Engine object
 data_raw = geemap.geopandas_to_ee(filtered_gdf)
-Next, we will define the raster pixel size of the SDM results as 1km resolution.
+# Next, we will define the raster pixel size of the SDM results as 1km resolution.
 
 
 # Spatial resolution setting (meters)
@@ -448,7 +448,7 @@ def filter_variables_by_vif(dataframe, threshold=10):
         if max_vif < threshold:
             break
 
-        print(f'Removing '{remaining_columns[max_vif_index]}' with VIF {max_vif:.2f}')
+        print(f"Removing '{remaining_columns[max_vif_index]}' with VIF {max_vif:.2f}")
 
         del remaining_columns[max_vif_index]
 
