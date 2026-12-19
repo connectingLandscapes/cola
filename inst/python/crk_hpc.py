@@ -16,12 +16,19 @@ Three steps, each a subcommand:
   merge  Add the partials in block order and write the surface and its
          quantiles csv as crk.py does.
 
+Lattice mode (--habitat instead of --points) puts weighted sources on a
+lattice instead, as crk.py does in lattice mode: the plan step reads the
+habitat raster in strips, measures the real reach and picks the spacing,
+and each task scales its kernels by npoints / (total lattice weight).
+
 Example:
   python crk_hpc.py plan --points pts.shp --resistance res.tif --workdir run1 \\
       --dist 100000 --shape linear --tasks 50 --task-mem 16 --threads 16
   python crk_hpc.py run run1 --task 0 --threads 16      (one per task, or
       sbatch run1/submit_slurm.sh, which reads SLURM_ARRAY_TASK_ID)
   python crk_hpc.py merge run1 --out crk.tif --mem 16
+Lattice mode, modelling 300 random points from a suitability raster:
+  python crk_hpc.py plan --habitat suit.tif --smin 50 --smax 100 --npoints 300       --resistance res.tif --workdir run1 --dist 100000 --tasks 50
 @author: pj276
 """
 
@@ -35,6 +42,7 @@ import numpy as np
 
 import grid_dijkstra as gd
 import grid_tasks as gt
+import lattice_sources as ls
 
 TOOL = 'crk'
 
@@ -45,8 +53,20 @@ def plan(a):
     profile, srcNodata = gt.raster_info(rg, a.crs)
     H, W = profile['height'], profile['width']
     cSize = profile['transform'][0]
-    rows, cols = gt.source_cells(rg, srcNodata, gt.read_points(a.points))
-    print(f'Number of valid sources = {len(rows)}', flush=True)
+    gt.check_source_args(a)
+    weights, scale = None, 1.0
+    if a.points is not None:
+        rows, cols = gt.source_cells(rg, srcNodata, gt.read_points(a.points))
+        print(f'Number of valid sources = {len(rows)}', flush=True)
+    else:
+        fraction = ls.CRK_SPACING_GAUSSIAN if a.shape == 'gaussian' else ls.CRK_SPACING
+        getW, s, reach = gt.plan_lattice(a, rg, srcNodata, profile, a.dist, fraction, 'kernels')
+        (rows, cols, weights), = ls.lattice_cells(getW, (H, W), s, [(s // 2, s // 2)])[0]
+        if len(rows) == 0:
+            raise Exception('No lattice sources fall on habitat. Use a finer spacing.')
+        scale = a.npoints / weights.sum()
+        print(f'Lattice of {len(rows):,} sources, total weight {weights.sum():,.2f}, '
+              f'scale {scale:.6g}', flush=True)
     shape, dThreshold, kCut, maxDist, volConst = gd._kernel_params(a.shape, a.dist, a.tkv, a.kvol)
     margin = gd._margin(maxDist, cSize)
     avail = (a.task_mem - gt.OVERHEAD_GB) * 2**30
@@ -59,6 +79,8 @@ def plan(a):
              shape=[H, W], cell_size=cSize, dist=a.dist, kernel=a.shape, tkv=a.tkv,
              kvol=a.kvol, task_mem=a.task_mem, rows=rows.tolist(), cols=cols.tolist(),
              blocks=[b.tolist() for b in blocks], windows=wins.tolist(), tasks=tasks)
+    if weights is not None:
+        p.update(weights=weights.tolist(), scale=scale)
     gt.write_plan(a.workdir, p)
     winCells = (wins[:, 1] - wins[:, 0]) * (wins[:, 3] - wins[:, 2])
     perTask = [sum(len(blocks[b]) for b in t) for t in tasks]
@@ -99,6 +121,7 @@ def run(a):
     task = gt.task_index(a.task, len(p['tasks']))
     rows, cols = np.array(p['rows'], dtype=np.int64), np.array(p['cols'], dtype=np.int64)
     memGB = p['task_mem'] - gt.OVERHEAD_GB
+    weights = np.array(p['weights']) if 'weights' in p else None
     todo = [b for b in p['tasks'][task] if not os.path.exists(gt.part_path(a.workdir, b))]
     print(f'Task {task}: {len(p["tasks"][task])} block(s), {len(todo)} to do', flush=True)
     for b in todo:
@@ -107,8 +130,11 @@ def run(a):
         win = gt.read_window(p['resistance'], p['src_nodata'], r0, r1, c0, c1)
         ksum = gd.crk_windowed(win, rows[idx] - r0, cols[idx] - c0, p['cell_size'], p['dist'],
                                p['kernel'], tkv=p['tkv'], kvol=p['kvol'], memGB=memGB,
-                               nThreads=a.threads, verbose=False)
+                               nThreads=a.threads, verbose=False,
+                               weights=None if weights is None else weights[idx])
         del win
+        if weights is not None:
+            ksum *= p['scale']
         gt.save_part(a.workdir, b, ksum, r0, c0)
         print(f'Block {b}: {len(idx)} source(s), window {r1 - r0} x {c1 - c0}, '
               f'{time.perf_counter() - tic:.1f} s', flush=True)
@@ -130,7 +156,8 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('plan', help='plan the tasks')
-    s.add_argument('--points', required=True, help='source points, .csv (x, y) or .shp')
+    s.add_argument('--points', help='source points, .csv (x, y) or .shp')
+    gt.add_lattice_args(s)
     s.add_argument('--resistance', required=True, help='resistance grid')
     s.add_argument('--workdir', required=True, help='directory for the plan and partials')
     s.add_argument('--dist', type=float, required=True, help='distance threshold (cost units)')

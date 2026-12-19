@@ -16,6 +16,12 @@ crk_py(
   crs = "None",
   backend = "grid",
   mem_gb = 8,
+  source_mode = "points",
+  smin = NULL,
+  smax = NULL,
+  issuit = "Yes",
+  npoints = NULL,
+  spacing = "auto",
   py = Sys.getenv("COLA_PYTHON_PATH"),
   pyscript = system.file(package = "cola", "python/crk.py"),
   dry_run = FALSE,
@@ -50,6 +56,16 @@ determined by the equation `kVol X 3/(pi X dThreshold^2)` where kVol is the kern
 \item{backend}{String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.}
 
 \item{mem_gb}{Numeric. Memory budget in GB for the 'grid' backend (default 8). Each source point is searched only on a window of the raster around it, and points are run in groups sized to fit this budget. Smaller values use less memory but may take longer.}
+
+\item{source_mode}{String. 'points' (default) reads source points from `inshp`. 'lattice' reads a habitat raster from `inshp` instead (same grid as `intif`) and puts sources on a lattice weighted by habitat, scaled to the expected output of a run with `npoints` random points from `points_py()` with the same `smin`, `smax` and `issuit`. One deterministic run replaces averaging many random draws. Needs backend 'grid'.}
+
+\item{smin,smax}{Numeric. Lattice mode: habitat value range, as for `points_py()`. Cells outside it get no sources.}
+
+\item{issuit}{String. Lattice mode: 'Yes' if `inshp` is suitability, 'No' if it is resistance, as for `points_py()`.}
+
+\item{npoints}{Numeric. Lattice mode: the number of random points the output is scaled to.}
+
+\item{spacing}{Lattice mode: spacing in cells, or 'auto' (default) for 0.3 x the real reach (0.2 x for the gaussian kernel). The real reach is how far `maxdist` gets an animal on the ground, measured from searches out of a sample of habitat cells; it is printed before the run.}
 
 \item{py}{Python executable location. Default is obtained from `Sys.getenv("COLA_PYTHON_PATH")`}
 

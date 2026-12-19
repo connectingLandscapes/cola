@@ -1070,7 +1070,16 @@ cdmat_py <- function(
 #' @param crs String. Projection string. String. Projection information in the case the input raster 'intif' has no spatial projection. Provide it as EPSG or ESRI string e.g. "ESRI:102028". Default value is ‘None’.
 #' @param py Python executable location. Default is obtained from `Sys.getenv("COLA_PYTHON_PATH")`
 #' @param backend String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.
-#' @param mem_gb Numeric. Memory budget in GB for the 'grid' backend (default 8). Corridors are built in blocks of nearby source points, each on a window of the raster, sized to fit this budget. Smaller values use less memory but may take longer. Results do not depend on it.
+#' @param mem_gb Numeric. Memory budget in GB for the 'grid' backend (default 8). Corridors are built in blocks of nearby source points, each on a window of the raster, sized to fit this budget. Smaller values use less memory but may take longer. Results do not depend on it. In lattice mode the budget also covers the raster-sized arrays the run keeps (about 24 bytes per cell, 20 for a single lattice), and the run stops before starting if those alone do not fit; for rasters too large for one machine, use lcc_hpc.py.
+#' @param source_mode String. 'points' (default) reads source points from `inshp`. 'lattice' reads a habitat raster from `inshp` instead (same grid as `intif`) and puts sources on a lattice weighted by habitat, scaled to the expected output of a run with `npoints` random points from `points_py()` with the same `smin`, `smax` and `issuit`. One deterministic run replaces averaging many random draws. Needs backend 'grid'.
+#' @param smin,smax Numeric. Lattice mode: habitat value range, as for `points_py()`. Cells outside it get no sources.
+#' @param issuit String. Lattice mode: 'Yes' if `inshp` is suitability, 'No' if it is resistance, as for `points_py()`.
+#' @param npoints Numeric. Lattice mode: the number of random points the output is scaled to.
+#' @param spacing Lattice mode: spacing in cells, or 'auto' (default) for 0.3 x the real reach when averaging lattice runs (0.1 x for a single lattice). The real reach is how far `maxdist` gets an animal on the ground, measured from searches out of a sample of habitat cells; it is printed before the run.
+#' @param target_error Numeric. Lattice mode: runs, each pairing the sources of two lattices with random origins, are averaged until the mean changes by less than this (median relative change per cell) when the number of runs doubles. That change estimates the remaining error of the average, slightly low (0.8 to 0.94 times the true error in tests), so set target_error about 20% below the error you can accept. Default 0.04, for about 5%. Where compute is short, 0.05 gives about 6% with fewer runs; loosen this rather than coarsening the spacing, whose extra error does not shrink with more runs.
+#' @param max_shifts Numeric. Lattice mode: most lattice runs to average (default 64). 1 runs a single lattice.
+#' @param seed Numeric. Lattice mode: seed for the lattice origins. Default NULL (different each run).
+#' @param max_hours Numeric. Lattice mode: time limit in hours, default NULL (none). After each check of the change, if the target is not met and doubling the runs would end past this limit, the run stops and writes the average so far. At each check the running average (before smoothing) is also written to OUTPUT_checkpoint.tif, so a run that is interrupted keeps its last averaged surface; the file is removed when the run finishes.
 #' @param pyscript Python script location. Default is obtained from `system.file(package = 'cola', 'python/lcc.py')`
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
 #' @param show_result Logical. Print the command line result? Default TRUE
@@ -1095,6 +1104,9 @@ lcc_py <- function(
     maxdist, smooth, tolerance,
     ncores = as.numeric(Sys.getenv('COLA_NCORES')), crs = 'None',
     backend = 'grid', mem_gb = 8,
+    source_mode = 'points', smin = NULL, smax = NULL, issuit = 'Yes',
+    npoints = NULL, spacing = 'auto', target_error = 0.04, max_shifts = 64,
+    seed = NULL, max_hours = NULL,
     dry_run = FALSE,
     show_cml = TRUE, show_result = TRUE){
   # param3 = 25000
@@ -1145,6 +1157,17 @@ lcc_py <- function(
     crs,
     backend,
     format(mem_gb, scientific=F))
+
+  if (source_mode == 'lattice') {
+    if (is.null(smin) | is.null(smax) | is.null(npoints)) {
+      stop('Lattice mode needs smin, smax and npoints')
+    }
+    aargs <- c(aargs, 'lattice', format(smin, scientific=F), format(smax, scientific=F),
+               issuit, format(npoints, scientific=F), format(spacing, scientific=F),
+               format(target_error, scientific=F), format(max_shifts, scientific=F),
+               ifelse(is.null(seed), 'None', format(seed, scientific=F)),
+               ifelse(is.null(max_hours), 'None', format(max_hours, scientific=F)))
+  }
 
   (cmd_ <- paste0(
     adaptFilePath(py), ' ', paste(aargs, collapse = ' '), collapse = ''))
@@ -2048,6 +2071,11 @@ lccZarrB_py <- function(inshp, intif, outtif,
 #' @param py Python executable location. Default is obtained from `Sys.getenv("COLA_PYTHON_PATH")`
 #' @param backend String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.
 #' @param mem_gb Numeric. Memory budget in GB for the 'grid' backend (default 8). Each source point is searched only on a window of the raster around it, and points are run in groups sized to fit this budget. Smaller values use less memory but may take longer.
+#' @param source_mode String. 'points' (default) reads source points from `inshp`. 'lattice' reads a habitat raster from `inshp` instead (same grid as `intif`) and puts sources on a lattice weighted by habitat, scaled to the expected output of a run with `npoints` random points from `points_py()` with the same `smin`, `smax` and `issuit`. One deterministic run replaces averaging many random draws. Needs backend 'grid'.
+#' @param smin,smax Numeric. Lattice mode: habitat value range, as for `points_py()`. Cells outside it get no sources.
+#' @param issuit String. Lattice mode: 'Yes' if `inshp` is suitability, 'No' if it is resistance, as for `points_py()`.
+#' @param npoints Numeric. Lattice mode: the number of random points the output is scaled to.
+#' @param spacing Lattice mode: spacing in cells, or 'auto' (default) for 0.3 x the real reach (0.2 x for the gaussian kernel). The real reach is how far `maxdist` gets an animal on the ground, measured from searches out of a sample of habitat cells; it is printed before the run.
 #' @param pyscript Python script location. Default is obtained from `system.file(package = 'cola', 'python/lcc_joblib.py')`
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
 #' @param show_result Logical. Print the command line result? Default TRUE
@@ -2071,6 +2099,8 @@ crk_py <- function(inshp, intif, outtif,
                    ncores = as.numeric(Sys.getenv('COLA_NCORES')),
                    crs = 'None',
                    backend = 'grid', mem_gb = 8,
+                   source_mode = 'points', smin = NULL, smax = NULL, issuit = 'Yes',
+                   npoints = NULL, spacing = 'auto',
                    py = Sys.getenv("COLA_PYTHON_PATH"),
                    pyscript = system.file(package = 'cola', 'python/crk.py'),
                    dry_run = FALSE,
@@ -2114,6 +2144,14 @@ crk_py <- function(inshp, intif, outtif,
     backend,
     format(mem_gb, scientific=F)
     )
+
+  if (source_mode == 'lattice') {
+    if (is.null(smin) | is.null(smax) | is.null(npoints)) {
+      stop('Lattice mode needs smin, smax and npoints')
+    }
+    aargs <- c(aargs, 'lattice', format(smin, scientific=F), format(smax, scientific=F),
+               issuit, format(npoints, scientific=F), format(spacing, scientific=F))
+  }
 
   # (cmd_crk <- paste0(
   #   quotepath(py), ' ', quotepath(pyscript), ' ',
@@ -2339,6 +2377,13 @@ crkJoblib_py <- function(
 #' @param outtif String. Path to the resulting corridors raster
 #' @param threshold Decimal. Numeric value between zero and one (0 - 1) to convert continuous kernels into discrete patches.
 #' @param tolerance Numeric. This is the distance beyond the least-cost path that an animal might traverse when moving between source points. Larger values result in wider corridors.
+#' @param maxdist Numeric. Kernel distance threshold (cost units) used for the resistant kernels. When given, patches and corridors are ranked by their network importance (dPC): the percent loss in the probability of connectivity when the patch or corridor is removed. Default NULL (no dPC columns).
+#' @param shape Character. Kernel shape used for the resistant kernels: linear, inverse, inversesquare or gaussian. A corridor's probability is this kernel at the corridor's least cost. Default linear.
+#' @param patch_attr Character. Patch weight for dPC: area (map units squared) or crk (sum of kernel values). Default area.
+#' @param min_prob Numeric. Smallest path probability between patches that dPC counts. Default 1e-6, which changes dPC values negligibly and keeps networks with thousands of patches fast. 0 is exact but slows down above a few thousand patches.
+#' @param threads Numeric. Number of threads for the dPC step. Default 1.
+#' @param link_dist Numeric. Cost distance at which corridor probabilities reach the kernel's cutoff, for the dPC step. A corridor between patches can chain several point-to-point corridors, so its cost from patch edge to patch edge can exceed maxdist and get probability 0. Default NULL uses maxdist.
+#' @param min_area Numeric. Minimum patch area in map units squared (e.g. 1e7 for 10 km2 with a metre-based CRS). Smaller patches are dropped and their cells treated as non-patch cells. Default 0 keeps every patch.
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
 #' @param show_result Logical. Print the command line result? Default TRUE
 #' @param dry_run Logical. Only create the command line and not run it. Default FALSE
@@ -2366,6 +2411,8 @@ prio_py <- function(
     outshppoint, outshppol, outshppatch,
     outtifpatch, outtif,
     threshold = 0.5, tolerance = 1000,
+    maxdist = NULL, shape = 'linear', patch_attr = 'area',
+    min_prob = 1e-6, threads = 1, min_area = 0, link_dist = NULL,
     py = Sys.getenv("COLA_PYTHON_PATH"),
     pyscript = system.file(package = 'cola', 'python/prioritize_core_conn.py'),
     dry_run = FALSE,
@@ -2439,7 +2486,14 @@ prio_py <- function(
     quotepath(outtifpatch),
     quotepath(outtif),
     format(threshold, scientific=F),
-    format(tolerance, scientific=F)
+    format(tolerance, scientific=F),
+    ifelse(is.null(maxdist), 'None', format(maxdist, scientific=F)),
+    shape,
+    patch_attr,
+    format(min_prob, scientific=F),
+    format(threads, scientific=F),
+    format(min_area, scientific=F),
+    ifelse(is.null(link_dist), 'None', format(link_dist, scientific=F))
     )
 
   # (cmd_prio <- paste0(

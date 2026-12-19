@@ -21,6 +21,7 @@ the optional 11th argument, a memory budget in GB (default 8).
 import sys
 import osgeo
 import cola_functions as cf
+import lattice_sources as ls
 import grid_dijkstra as gd
 import networkit as nk
 import rasterio as rio
@@ -73,6 +74,21 @@ def main() -> None:
     if backend not in ('grid', 'networkit'):
         raise Exception('Backend should be grid or networkit.')
 
+    # Source mode (optional): 'points' (default) reads source points from
+    # the first argument; 'lattice' reads a habitat raster from the first
+    # argument instead and puts weighted sources on a lattice, scaled to
+    # the expected output of a run with nPoints random points drawn by
+    # create_source_points.py with the same sMin, sMax and suitability flag.
+    sourceMode = sys.argv[12] if len(sys.argv) > 12 else 'points'
+    if sourceMode not in ('points', 'lattice'):
+        raise Exception('Source mode should be points or lattice.')
+    if sourceMode == 'lattice':
+        if backend != 'grid':
+            raise Exception('Lattice sources need the grid backend.')
+        lattice = dict(sMin=float(sys.argv[13]), sMax=float(sys.argv[14]),
+                       isSuit=sys.argv[15], nPoints=int(sys.argv[16]),
+                       spacing=sys.argv[17] if len(sys.argv) > 17 else 'auto')
+
     # Memory budget in GB for the grid backend (optional)
     memGB = sys.argv[11] if len(sys.argv) > 11 else 8
     try:
@@ -116,7 +132,9 @@ def main() -> None:
     
     #%%
     # Read xy file to dataframe
-    if Path(xyf).suffix == '.csv':
+    if sourceMode == 'lattice':
+        pass
+    elif Path(xyf).suffix == '.csv':
         xy = pd.read_csv(xyf)
     elif Path(xyf).suffix == '.shp':
         xy = gpd.read_file(xyf)
@@ -167,57 +185,81 @@ def main() -> None:
         print('Number of edges: ' + str(nkG.numberOfEdges()))
         del edges
     
+    if sourceMode == 'lattice':
+        # Habitat raster on the resistance grid, rescaled as the point sampler does
+        hab, habProfile = cf.read2flt32array(upCRS, xyf)
+        hab, habProfile = cf.checkNoData(hab, habProfile)
+        if hab.shape != r.shape or habProfile['transform'] != profile['transform']:
+            raise Exception('The habitat raster must have the same grid as the resistance raster.')
+        w = ls.habitat_weights(ls.rescale_habitat(hab, lattice['sMin'], lattice['sMax'],
+                                                  lattice['isSuit']), r)
+        del hab
+        rTyp = ls.typical_resistance(r, w)
+        fraction = ls.CRK_SPACING_GAUSSIAN if tForm == 'gaussian' else ls.CRK_SPACING
+        reach = ls.measured_reach(r, w, cSize, dThreshold)
+        s, suggested = ls.parse_spacing(lattice['spacing'], reach, cSize, fraction)
+        ls.report('kernels', lattice['nPoints'], w, rTyp, dThreshold, reach, s, suggested, cSize,
+                  fraction)
+
     #%%
     # Get sources as networkit node ids
-    with rio.open(rg) as src:
-        # Convert xy coordinates to rows and columns using
-        # the resistance grid as a reference.
-        cinds = cf.cell_indices_from_coords(src, r, np.array(xy))
-        # Raise an exception if there are no source points in the landscape
-        if np.sum(np.isnan(cinds)) >= 1:
-            raise Exception('Source points do not intersect resistance grid.')
-        else:
-            # Get number of points supplied by user
-            nPts = len(cinds)
-            # Check for points and remove any that are out of raster bounds
-            # Apparently this can happen using cell_indices_from_coords
-            # Outside outer dims
-            if any(cinds[:,0] >= r.shape[0]):
-                cinds = cinds[cinds[:,0] < r.shape[0]]
-            if any(cinds[:,1] >= r.shape[1]):
-                cinds = cinds[cinds[:,1] < r.shape[1]]
-            # Outside inner dims
-            if any(cinds[:,0] < 0):
-                cinds = cinds[cinds[:,0] >= 0]
-            if any(cinds[:,1] < 0):
-                cinds = cinds[cinds[:,1] >= 0]
-            # Check for individual points with no data
-            checkND = r[np.array(cinds[:,0], dtype=int),np.array(cinds[:,1], dtype=int)]
-            if -9999 in checkND:
-                cinds = cinds[checkND != -9999,:]
-            # If there are no points after removing no data vals,
-            # exit script.
-            if len(cinds) == 0:
-                raise Exception('No valid source points. This may be because none of your source points overlap with your resistance grid.')
-            # Check if any points were removed
-            if nPts - len(cinds) > 0:
-                print('Ignoring ' + str(nPts - len(cinds)) + " source point(s) with no data values.", flush=True)
-            # Get unique indices
-            cinds = np.unique(cinds,axis=0)
-            if backend == 'grid':
-                # Raster rows and columns of the sources
-                srcRows = np.asarray(cinds[:,0], dtype=np.int64)
-                srcCols = np.asarray(cinds[:,1], dtype=np.int64)
-                sources = list(range(len(cinds)))
+    if sourceMode == 'points':
+        with rio.open(rg) as src:
+            # Convert xy coordinates to rows and columns using
+            # the resistance grid as a reference.
+            cinds = cf.cell_indices_from_coords(src, r, np.array(xy))
+            # Raise an exception if there are no source points in the landscape
+            if np.sum(np.isnan(cinds)) >= 1:
+                raise Exception('Source points do not intersect resistance grid.')
             else:
-                # Convert to list
-                sources = [(i[0]*r.shape[1])+i[1] for i in cinds]
-                # Convert to networkit nodeids
-                sources = [idmap[n] for n in sources]
-            print("Number of valid sources = " + str(len(sources)), flush=True)
+                # Get number of points supplied by user
+                nPts = len(cinds)
+                # Check for points and remove any that are out of raster bounds
+                # Apparently this can happen using cell_indices_from_coords
+                # Outside outer dims
+                if any(cinds[:,0] >= r.shape[0]):
+                    cinds = cinds[cinds[:,0] < r.shape[0]]
+                if any(cinds[:,1] >= r.shape[1]):
+                    cinds = cinds[cinds[:,1] < r.shape[1]]
+                # Outside inner dims
+                if any(cinds[:,0] < 0):
+                    cinds = cinds[cinds[:,0] >= 0]
+                if any(cinds[:,1] < 0):
+                    cinds = cinds[cinds[:,1] >= 0]
+                # Check for individual points with no data
+                checkND = r[np.array(cinds[:,0], dtype=int),np.array(cinds[:,1], dtype=int)]
+                if -9999 in checkND:
+                    cinds = cinds[checkND != -9999,:]
+                # If there are no points after removing no data vals,
+                # exit script.
+                if len(cinds) == 0:
+                    raise Exception('No valid source points. This may be because none of your source points overlap with your resistance grid.')
+                # Check if any points were removed
+                if nPts - len(cinds) > 0:
+                    print('Ignoring ' + str(nPts - len(cinds)) + " source point(s) with no data values.", flush=True)
+                # Get unique indices
+                cinds = np.unique(cinds,axis=0)
+                if backend == 'grid':
+                    # Raster rows and columns of the sources
+                    srcRows = np.asarray(cinds[:,0], dtype=np.int64)
+                    srcCols = np.asarray(cinds[:,1], dtype=np.int64)
+                    sources = list(range(len(cinds)))
+                else:
+                    # Convert to list
+                    sources = [(i[0]*r.shape[1])+i[1] for i in cinds]
+                    # Convert to networkit nodeids
+                    sources = [idmap[n] for n in sources]
+                print("Number of valid sources = " + str(len(sources)), flush=True)
 
 
-    if backend == 'grid':
+    if sourceMode == 'lattice':
+        # Weighted lattice sources, scaled to the expected surface of a
+        # run with nPoints random points
+        ksum = ls.crk_lattice(r, w, cSize, dThreshold, tForm, lattice['nPoints'], s,
+                              tkv=tkv, kvol=kvol, memGB=memGB, nThreads=nThreads)
+        dArr = ksum.astype('float32')
+        del ksum
+    elif backend == 'grid':
         # Bounded Dijkstra on raster windows; kernels are summed as each
         # source is searched, so no distance array is stored
         ksum = gd.crk_windowed(r, srcRows, srcCols, cSize, dThreshold, tForm,

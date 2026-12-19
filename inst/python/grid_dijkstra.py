@@ -83,19 +83,21 @@ def _node_arrays(r, nodeMap):
 
 
 #%%
-# Binary min-heap on parallel arrays (distance, node), lazy deletion
+# 4-ary min-heap on parallel arrays (distance, node), lazy deletion.
+# Dijkstra's final distances do not depend on the order in which equal
+# keys leave the heap, so the heap's shape does not change results.
 @njit(inline='always')
 def _heap_push(keys, vals, size, key, val):
     i = size
+    while i > 0:
+        parent = (i - 1) >> 2
+        if keys[parent] <= key:
+            break
+        keys[i] = keys[parent]
+        vals[i] = vals[parent]
+        i = parent
     keys[i] = key
     vals[i] = val
-    while i > 0:
-        parent = (i - 1) >> 1
-        if keys[parent] <= keys[i]:
-            break
-        keys[parent], keys[i] = keys[i], keys[parent]
-        vals[parent], vals[i] = vals[i], vals[parent]
-        i = parent
     return size + 1
 
 
@@ -104,20 +106,27 @@ def _heap_pop(keys, vals, size):
     key = keys[0]
     val = vals[0]
     size -= 1
-    keys[0] = keys[size]
-    vals[0] = vals[size]
+    lastK = keys[size]
+    lastV = vals[size]
     i = 0
     while True:
-        child = 2 * i + 1
+        child = 4 * i + 1
         if child >= size:
             break
-        if child + 1 < size and keys[child + 1] < keys[child]:
-            child += 1
-        if keys[i] <= keys[child]:
+        m = child
+        mk = keys[child]
+        end = min(child + 4, size)
+        for j in range(child + 1, end):
+            if keys[j] < mk:
+                m = j
+                mk = keys[j]
+        if lastK <= mk:
             break
-        keys[child], keys[i] = keys[i], keys[child]
-        vals[child], vals[i] = vals[i], vals[child]
-        i = child
+        keys[i] = mk
+        vals[i] = vals[m]
+        i = m
+    keys[i] = lastK
+    vals[i] = lastV
     return key, val, size
 
 
@@ -156,13 +165,35 @@ def _search(src, nodeMap, nodeRows, nodeCols, halfRes, cellSize, maxDist,
     If pBound is finite, nodes with distance + h > pBound are not
     entered (pruning; h has one value per node).
     """
+    seeds = np.empty(1, dtype=np.int64)
+    seeds[0] = src
+    return _search_seeds(seeds, nodeMap, nodeRows, nodeCols, halfRes, cellSize, maxDist,
+                         isTarget, nTargets, dist, heapK, heapV, touched, h, pBound)
+
+
+@njit(cache=True)
+def _search_seeds(seeds, nodeMap, nodeRows, nodeCols, halfRes, cellSize, maxDist,
+                  isTarget, nTargets, dist, heapK, heapV, touched, h, pBound):
+    """
+    Dijkstra from all the (unique) nodes in seeds at once, each at
+    distance 0, so each node gets its distance to the nearest seed.
+    Otherwise as _search().
+    """
     nRows, nCols = nodeMap.shape
     prune = pBound < np.inf
-    dist[src] = 0.0
-    touched[0] = src
-    nTouched = 1
+    nTouched = 0
+    size = 0
+    for s in seeds:
+        dist[s] = 0.0
+        if nTouched == touched.shape[0]:
+            touched = _grow_int(touched)
+        touched[nTouched] = s
+        nTouched += 1
+        if size == heapK.shape[0]:
+            heapK = _grow_float(heapK)
+            heapV = _grow_int(heapV)
+        size = _heap_push(heapK, heapV, size, 0.0, s)
     nFound = 0
-    size = _heap_push(heapK, heapV, 0, 0.0, src)
     while size > 0:
         d, u, size = _heap_pop(heapK, heapV, size)
         if d > dist[u]:
@@ -174,10 +205,11 @@ def _search(src, nodeMap, nodeRows, nodeCols, halfRes, cellSize, maxDist,
         r = nodeRows[u]
         c = nodeCols[u]
         hu = halfRes[u]
+        edge = r == 0 or r == nRows - 1 or c == 0 or c == nCols - 1
         for k in range(8):
             rr = r + _DR[k]
             cc = c + _DC[k]
-            if rr < 0 or rr >= nRows or cc < 0 or cc >= nCols:
+            if edge and (rr < 0 or rr >= nRows or cc < 0 or cc >= nCols):
                 continue
             v = nodeMap[rr, cc]
             if v < 0:
@@ -315,6 +347,61 @@ def cost_distance_grid(r, nodeMap, sources, cellSize, maxDist=np.inf, nThreads=1
     nThreads = _set_threads(nThreads, len(sources))
     return _dist(nodeMap, nodeRows, nodeCols, halfRes, float(cellSize),
                  float(maxDist), sources, nThreads)
+
+
+class SeedSearch:
+    """
+    Repeated searches on one grid from groups of cells (seeds), each
+    giving every node its cost distance to the nearest seed: the same
+    as the minimum over the seeds of cost_distance_grid(), with one
+    search. Work arrays are kept between searches.
+    """
+
+    def __init__(self, r, cellSize):
+        r = np.ascontiguousarray(r, dtype=np.float32)
+        self.nodeMap, self.nodeids = grid_nodes(r)
+        self.nodeRows, self.nodeCols, self.halfRes = _node_arrays(r, self.nodeMap)
+        self.cellSize = float(cellSize)
+        n = self.halfRes.shape[0]
+        self.dist = np.full(n, np.inf)
+        self.isTarget = np.zeros(n, dtype=np.bool_)
+        self.heapK = np.empty(1024, dtype=np.float64)
+        self.heapV = np.empty(1024, dtype=np.int64)
+        self.touched = np.empty(1024, dtype=np.int64)
+        self._noH = np.zeros(1)
+
+    def nodes(self, rows, cols):
+        """Node ids of the valid cells among rows, cols (others dropped)."""
+        n = self.nodeMap[rows, cols]
+        return np.ascontiguousarray(n[n >= 0], dtype=np.int64)
+
+    def _run(self, seeds, maxDist, nTargets):
+        nT, self.heapK, self.heapV, self.touched = _search_seeds(
+            np.ascontiguousarray(seeds, dtype=np.int64), self.nodeMap, self.nodeRows,
+            self.nodeCols, self.halfRes, self.cellSize, float(maxDist), self.isTarget,
+            nTargets, self.dist, self.heapK, self.heapV, self.touched, self._noH, np.inf)
+        nodes = self.touched[:nT].copy()
+        d = self.dist[nodes]
+        self.dist[nodes] = np.inf
+        return nodes, d
+
+    def distances(self, seeds, maxDist=np.inf):
+        """Nodes within maxDist (inclusive) of the nearest seed, and
+        their distances."""
+        return self._run(seeds, maxDist, 0)
+
+    def nearest(self, seeds, targets):
+        """Least cost distance from the seeds to the nearest target
+        (inf if none is reachable). Stops when the first target is
+        settled."""
+        targets = np.asarray(targets, dtype=np.int64)
+        self.isTarget[targets] = True
+        try:
+            nodes, d = self._run(seeds, np.inf, 1)
+        finally:
+            self.isTarget[targets] = False
+        reached = np.isin(nodes, targets)
+        return float(d[reached].min()) if reached.any() else np.inf
 
 
 #%%
@@ -494,10 +581,11 @@ def _wsearch(sr, sc, rw, cellSize, maxDist, tMap, tr0, tc0, nTargets,
                 break
         # Halving is exact, so hu + hv is generate_edges' float32 mean
         hu = rw[r, c] * half
+        edge = r == 0 or r == nRows - 1 or c == 0 or c == nCols - 1
         for k in range(8):
             rr = r + _DR[k]
             cc = c + _DC[k]
-            if rr < 0 or rr >= nRows or cc < 0 or cc >= nCols:
+            if edge and (rr < 0 or rr >= nRows or cc < 0 or cc >= nCols):
                 continue
             rv = rw[rr, cc]
             if not rv >= 1:
@@ -550,30 +638,36 @@ class Window:
 
 @njit(cache=True)
 def _wdist_thread(t, nThreads, nodeMap, nodeRows, nodeCols, halfRes, cellSize,
-                  maxDist, sources, h, pBounds, out):
+                  maxDist, sources, h, pBounds, out, edges, boxes):
     heapK = np.empty(1024, dtype=np.float64)
     heapV = np.empty(1024, dtype=np.int64)
     touched = np.empty(1024, dtype=np.int64)
     noTargets = np.zeros(1, dtype=np.bool_)
     for s in range(t, sources.shape[0], nThreads):
-        # The output row is the search's distance array
-        _, heapK, heapV, touched = _search(
+        # The output row is the search's distance array, filled with inf
+        # here so that each thread first touches its own rows
+        out[s, :] = np.inf
+        nTouched, heapK, heapV, touched = _search(
             sources[s], nodeMap, nodeRows, nodeCols, halfRes, cellSize,
             maxDist, noTargets, 0, out[s], heapK, heapV, touched, h, pBounds[s])
+        if boxes.shape[0] > 0:
+            # The nodes the search reached are the ones it touched
+            _level_boxes(out[s], touched, nTouched, nodeRows, nodeCols, edges, boxes[s])
 
 
 @njit(parallel=True, cache=True)
 def _wdist(nodeMap, nodeRows, nodeCols, halfRes, cellSize, maxDist, sources,
-           h, pBounds, nThreads):
-    out = np.full((sources.shape[0], halfRes.shape[0]), np.inf)
+           h, pBounds, nThreads, edges, withBoxes):
+    out = np.empty((sources.shape[0], halfRes.shape[0]))
+    boxes = np.empty((sources.shape[0] if withBoxes else 0, edges.shape[0], 4), dtype=np.int64)
     for t in prange(nThreads):
         _wdist_thread(t, nThreads, nodeMap, nodeRows, nodeCols, halfRes,
-                      cellSize, maxDist, sources, h, pBounds, out)
-    return out
+                      cellSize, maxDist, sources, h, pBounds, out, edges, boxes)
+    return out, boxes
 
 
 def window_distances(win, sources, cellSize, maxDist, h=None, pBounds=None,
-                     nThreads=1):
+                     nThreads=1, edges=None):
     """
     Cost distance from sources (node ids of Window win) to every node of
     the window. Returns a (sources, window nodes) float64 array, inf
@@ -582,6 +676,9 @@ def window_distances(win, sources, cellSize, maxDist, h=None, pBounds=None,
     With h (one value per window node) and pBounds (one per source), a
     source's search does not enter nodes where distance + h > its bound
     (pruning).
+
+    With level edges, also returns each search's reach boxes, as
+    _reach_boxes(D, win.nodeRows, win.nodeCols, edges) gives them.
     """
     sources = np.ascontiguousarray(sources, dtype=np.int64)
     if h is None:
@@ -589,8 +686,11 @@ def window_distances(win, sources, cellSize, maxDist, h=None, pBounds=None,
         pBounds = np.full(len(sources), np.inf)
     pBounds = np.ascontiguousarray(pBounds, dtype=np.float64)
     nThreads = _set_threads(nThreads, max(len(sources), 1))
-    return _wdist(win.nodeMap, win.nodeRows, win.nodeCols, win.halfRes,
-                  float(cellSize), float(maxDist), sources, h, pBounds, nThreads)
+    E = np.array([np.inf]) if edges is None else np.ascontiguousarray(edges, dtype=np.float64)
+    D, boxes = _wdist(win.nodeMap, win.nodeRows, win.nodeCols, win.halfRes,
+                      float(cellSize), float(maxDist), sources, h, pBounds, nThreads,
+                      E, edges is not None)
+    return D if edges is None else (D, boxes)
 
 
 @njit(cache=True)
@@ -842,6 +942,141 @@ def lcc_pairs_window(r, srcRows, srcCols, cellSize, dThreshold, memGB=8, nThread
     return pairs
 
 
+def cross_pair_dist(dThreshold, cellSize):
+    """
+    Threshold and search bound for cross-group pairs (see
+    lcc_cross_pairs_window()): (thr, maxDist), with maxDist past thr by
+    the rounding bound between the two directions of a path; both inf
+    without a threshold.
+
+    lcc_pairs_window() keeps a pair when either direction's distance is
+    within dThreshold. Edge costs are symmetric, so the two directions
+    differ only by rounding: at most about 2 x (path edges) x 2^-53
+    relative, and a path costs at least cellSize an edge.
+    """
+    thr = dThreshold if dThreshold > 0 else np.inf
+    if not np.isfinite(thr):
+        return thr, np.inf
+    eps = max(1e-12, 4 * (thr / cellSize + 2) * 2.0**-53)
+    return thr, thr * (1 + eps)
+
+
+def cross_block_pairs(win, r0, c0, rows, cols, b, cross, cellSize, dThreshold, nThreads=1):
+    """
+    Searches from block b's sources (all in rows[:cross]) to the sources
+    rows[cross:] inside win, a window of the raster with top left cell
+    (r0, c0) holding each search window of cross_pair_dist()'s maxDist.
+    Returns (pairs, near, number of targets): pairs (i, j) with
+    0 < d(i -> j) <= dThreshold, and near ones, past dThreshold but
+    within maxDist, for check_near_pairs().
+    """
+    rows = np.asarray(rows, dtype=np.int64)
+    cols = np.asarray(cols, dtype=np.int64)
+    b = np.asarray(b, dtype=np.int64)
+    thr, maxDist = cross_pair_dist(dThreshold, cellSize)
+    h, w = win.shape
+    tgt = np.flatnonzero((np.arange(len(rows)) >= cross) & (rows >= r0) & (rows < r0 + h) &
+                         (cols >= c0) & (cols < c0 + w))
+    none = np.zeros((0, 2), dtype=np.int64)
+    if len(tgt) == 0 or len(b) == 0:
+        return none, none, 0
+    D = target_distances_window(win, rows[b] - r0, cols[b] - c0, rows[tgt] - r0,
+                                cols[tgt] - c0, cellSize, maxDist, nThreads)
+    fin = np.isfinite(D)
+    ii, jj = np.nonzero((D > 0) & (D <= thr) & fin)
+    pairs = np.column_stack([b[ii], tgt[jj]]).astype(np.int64)
+    ii, jj = np.nonzero((D > thr) & fin)
+    near = np.column_stack([b[ii], tgt[jj]]).astype(np.int64)
+    return pairs, near, len(tgt)
+
+
+def check_near_pairs(readWindow, shape, rows, cols, near, cellSize, dThreshold, nThreads=1):
+    """
+    The near pairs (i, j) of cross_block_pairs() that are within
+    dThreshold from j's end, searched on the window of dThreshold around
+    j (readWindow(r0, r1, c0, c1) gives that part of the raster).
+    """
+    near = np.asarray(near, dtype=np.int64).reshape(-1, 2)
+    keep = np.zeros(len(near), dtype=bool)
+    thr, _ = cross_pair_dist(dThreshold, cellSize)
+    margin = _margin(thr, cellSize)
+    for j in np.unique(near[:, 1]):
+        sel = np.flatnonzero(near[:, 1] == j)
+        r0, r1, c0, c1 = _block_window(rows, cols, [j], margin, shape)
+        a = near[sel, 0]
+        inside = (rows[a] >= r0) & (rows[a] < r1) & (cols[a] >= c0) & (cols[a] < c1)
+        if not inside.any():
+            continue
+        au, ai = np.unique(a[inside], return_inverse=True)
+        D = target_distances_window(readWindow(r0, r1, c0, c1), rows[[j]] - r0,
+                                    cols[[j]] - c0, rows[au] - r0, cols[au] - c0, cellSize,
+                                    thr, nThreads)
+        d = D[0, ai.ravel()]
+        keep[sel[inside]] = (d > 0) & (d <= thr) & np.isfinite(d)
+    return near[keep]
+
+
+def lcc_cross_pairs_window(r, srcRows, srcCols, cross, cellSize, dThreshold, memGB=8,
+                           nThreads=1, verbose=True):
+    """
+    The pairs of lcc_pairs_window() with one source in srcRows[:cross]
+    and the other in srcRows[cross:], found by searching from the first
+    group only (half the searches, for two lattices of similar size).
+
+    A pair the first group finds past dThreshold but within the rounding
+    bound of cross_pair_dist() is checked with a search from its other
+    end (check_near_pairs()); one beyond the bound cannot be within
+    dThreshold the other way. The pairs are therefore exactly those of
+    lcc_pairs_window(), filtered to the two groups.
+    """
+    tic = time.perf_counter()
+    rows = np.asarray(srcRows, dtype=np.int64)
+    cols = np.asarray(srcCols, dtype=np.int64)
+    n = len(rows)
+    if cross <= 0 or cross >= n:
+        return np.zeros((0, 2), dtype=np.int64)
+    r = np.ascontiguousarray(r, dtype=np.float32)
+    shape = r.shape
+    _, maxDist = cross_pair_dist(dThreshold, cellSize)
+    margin = _margin(maxDist, cellSize)
+    srcW = source_window(margin, shape)
+    nThreads = max(1, int(nThreads))
+    fixed = r.nbytes + 64 * n
+    avail = memGB * 2**30 - fixed
+    if avail <= 0:
+        raise MemoryError(f'The raster alone needs {fixed / 2**30:.2f} GB, more than the '
+                          f'{memGB} GB budget.')
+
+    def needOf(b, w):
+        r0, r1, c0, c1 = w
+        nT = int(np.count_nonzero((rows >= r0) & (rows < r1) & (cols >= c0) & (cols < c1)))
+        if len(b) > nThreads and 8 * len(b) * nT > PAIR_MATRIX_BYTES:
+            return np.inf
+        return pair_need(rows, cols, b, w, srcW, nThreads)
+
+    blocks, wins, needs = split_blocks(rows, cols, np.arange(cross), n, margin, shape, avail,
+                                       needOf)
+    if needs.max() > avail:
+        raise MemoryError(f'Even one source per pair search block needs '
+                          f'{(needs.max() + fixed) / 2**30:.2f} GB, more than the '
+                          f'{memGB} GB budget.')
+    found, near = [np.zeros((0, 2), dtype=np.int64)], [np.zeros((0, 2), dtype=np.int64)]
+    for b, (r0, r1, c0, c1) in zip(blocks, wins):
+        pr, nr, _ = cross_block_pairs(r[r0:r1, c0:c1], r0, c0, rows, cols, b, cross, cellSize,
+                                      dThreshold, nThreads)
+        found.append(pr)
+        near.append(nr)
+    near = np.concatenate(near)
+    if len(near):
+        found.append(check_near_pairs(lambda r0, r1, c0, c1: r[r0:r1, c0:c1], shape, rows,
+                                      cols, near, cellSize, dThreshold, nThreads))
+    pairs = np.unique(np.concatenate(found), axis=0).reshape(-1, 2).astype(np.int64)
+    if verbose:
+        print(f'Pair searches ({len(blocks)} block(s), {len(near)} pair(s) checked both ways) '
+              f'took {time.perf_counter() - tic:.1f} s', flush=True)
+    return pairs
+
+
 @njit(parallel=True, cache=True)
 def _row_min(D, rows):
     """Minimum over D[rows] for each column, without copying the rows."""
@@ -856,52 +1091,213 @@ def _row_min(D, rows):
     return out
 
 
+# Number of distance levels in a search's reach boxes
+BOX_LEVELS = 16
+
+
+def box_edges(R):
+    """Distance level edges for _reach_boxes(): BOX_LEVELS steps up to
+    R, then inf (one level, inf, without a cutoff)."""
+    if not np.isfinite(R):
+        return np.array([np.inf])
+    return np.r_[R * np.arange(1, BOX_LEVELS) / BOX_LEVELS, np.inf]
+
+
+@njit(cache=True)
+def _level_boxes(d, nodes, n, nodeRows, nodeCols, edges, out):
+    """Reach boxes by level (see _reach_boxes) of distances d, looking at
+    nodes[:n] (every node with finite d must be among them)."""
+    nL = edges.shape[0]
+    for l in range(nL):
+        out[l, 0] = 2**62
+        out[l, 1] = -1
+        out[l, 2] = 2**62
+        out[l, 3] = -1
+    for i in range(n):
+        v = nodes[i]
+        if d[v] < np.inf:
+            l = np.searchsorted(edges, d[v])
+            rr = nodeRows[v]
+            cc = nodeCols[v]
+            if rr < out[l, 0]:
+                out[l, 0] = rr
+            if rr > out[l, 1]:
+                out[l, 1] = rr
+            if cc < out[l, 2]:
+                out[l, 2] = cc
+            if cc > out[l, 3]:
+                out[l, 3] = cc
+    # Each level's box holds the nodes of the levels below it
+    for l in range(1, nL):
+        out[l, 0] = min(out[l, 0], out[l - 1, 0])
+        out[l, 1] = max(out[l, 1], out[l - 1, 1])
+        out[l, 2] = min(out[l, 2], out[l - 1, 2])
+        out[l, 3] = max(out[l, 3], out[l - 1, 3])
+
+
 @njit(parallel=True, cache=True)
-def _lcp(DA, DB, pa, pb):
-    """Least cost path value of each pair: min over cells of DA + DB."""
+def _reach_boxes(D, nodeRows, nodeCols, edges):
+    """Bounding boxes (first row, last row, first column, last column, in
+    window cells) of the nodes each row of D reached within each distance
+    level: out[i, l] holds every node with D[i] <= edges[l]. Last row -1
+    if there are none."""
+    n = D.shape[0]
+    nL = edges.shape[0]
+    out = np.empty((n, nL, 4), dtype=np.int64)
+    for i in prange(n):
+        d = D[i]
+        for l in range(nL):
+            out[i, l, 0] = 2**62
+            out[i, l, 1] = -1
+            out[i, l, 2] = 2**62
+            out[i, l, 3] = -1
+        for v in range(d.shape[0]):
+            if d[v] < np.inf:
+                l = np.searchsorted(edges, d[v])
+                rr = nodeRows[v]
+                cc = nodeCols[v]
+                if rr < out[i, l, 0]:
+                    out[i, l, 0] = rr
+                if rr > out[i, l, 1]:
+                    out[i, l, 1] = rr
+                if cc < out[i, l, 2]:
+                    out[i, l, 2] = cc
+                if cc > out[i, l, 3]:
+                    out[i, l, 3] = cc
+        # Each level's box holds the nodes of the levels below it
+        for l in range(1, nL):
+            out[i, l, 0] = min(out[i, l, 0], out[i, l - 1, 0])
+            out[i, l, 1] = max(out[i, l, 1], out[i, l - 1, 1])
+            out[i, l, 2] = min(out[i, l, 2], out[i, l - 1, 2])
+            out[i, l, 3] = max(out[i, l, 3], out[i, l - 1, 3])
+    return out
+
+
+def _pair_boxes(boxA, boxB, pa, pb, edges, bound):
+    """Overlap of each pair's two reach boxes at the level holding the
+    pair's distance bound (a node with DA + DB <= bound has DA <= bound
+    and DB <= bound); last row -1 if the boxes do not overlap."""
+    lv = np.minimum(np.searchsorted(edges, bound), len(edges) - 1)
+    A, B = boxA[pa, lv], boxB[pb, lv]
+    box = np.empty((len(pa), 4), dtype=np.int64)
+    box[:, 0] = np.maximum(A[:, 0], B[:, 0])
+    box[:, 1] = np.minimum(A[:, 1], B[:, 1])
+    box[:, 2] = np.maximum(A[:, 2], B[:, 2])
+    box[:, 3] = np.minimum(A[:, 3], B[:, 3])
+    box[(box[:, 0] > box[:, 1]) | (box[:, 2] > box[:, 3]), 1] = -1
+    return box
+
+
+@njit(cache=True)
+def _first_at_least(x, lo, hi, val):
+    """First index in lo:hi with x >= val (x ascending there); hi if none."""
+    while lo < hi:
+        m = (lo + hi) // 2
+        if x[m] < val:
+            lo = m + 1
+        else:
+            hi = m
+    return lo
+
+
+@njit(parallel=True, cache=True)
+def _lcp(DA, DB, pa, pb, box, rowStart, nodeCols):
+    """Least cost path value of each pair: min over cells of DA + DB.
+    Only cells in the pair's box (box[p]: first and last row and column,
+    the overlap of the two searches' reach) can have a finite sum."""
     n = pa.shape[0]
     out = np.empty(n)
     for p in prange(n):
         a = DA[pa[p]]
         b = DB[pb[p]]
         m = np.inf
-        for x in range(a.shape[0]):
-            s = a[x] + b[x]
-            if s < m:
-                m = s
+        for wr in range(box[p, 0], box[p, 1] + 1):
+            s0, s1 = rowStart[wr], rowStart[wr + 1]
+            v0 = _first_at_least(nodeCols, s0, s1, box[p, 2])
+            v1 = _first_at_least(nodeCols, v0, s1, box[p, 3] + 1)
+            for x in range(v0, v1):
+                s = a[x] + b[x]
+                if s < m:
+                    m = s
         out[p] = m
     return out
 
 
 @njit(parallel=True, cache=True)
-def _count_corridors(DA, DB, pa, pb, thr, counts, r0, c0, rowStart, nodeCols):
-    """Add 1 to counts (full raster) on each pair's corridor cells, the
-    window nodes with DA + DB <= thr. Parallel over window rows, so no
-    two threads write the same cell."""
+def _count_corridors_w(DA, DB, pa, pb, thr, wp, counts, r0, c0, rowStart, nodeCols, box):
+    """As _count_corridors, adding each pair's weight wp[p] instead of 1
+    (float counts, for weighted lattice sources)."""
     for wr in prange(rowStart.shape[0] - 1):
+        s0, s1 = rowStart[wr], rowStart[wr + 1]
         for p in range(pa.shape[0]):
             t = thr[p]
-            if t == np.inf:
+            if t == np.inf or wr < box[p, 0] or wr > box[p, 1]:
                 continue
             a = DA[pa[p]]
             b = DB[pb[p]]
-            for v in range(rowStart[wr], rowStart[wr + 1]):
+            v0 = _first_at_least(nodeCols, s0, s1, box[p, 2])
+            v1 = _first_at_least(nodeCols, v0, s1, box[p, 3] + 1)
+            for v in range(v0, v1):
+                if a[v] + b[v] <= t:
+                    counts[r0 + wr, c0 + nodeCols[v]] += wp[p]
+
+
+@njit(parallel=True, cache=True)
+def _count_corridors(DA, DB, pa, pb, thr, counts, r0, c0, rowStart, nodeCols, box):
+    """Add 1 to counts (full raster) on each pair's corridor cells, the
+    window nodes with DA + DB <= thr, looking only in the pair's box.
+    Parallel over window rows, so no two threads write the same cell."""
+    for wr in prange(rowStart.shape[0] - 1):
+        s0, s1 = rowStart[wr], rowStart[wr + 1]
+        for p in range(pa.shape[0]):
+            t = thr[p]
+            if t == np.inf or wr < box[p, 0] or wr > box[p, 1]:
+                continue
+            a = DA[pa[p]]
+            b = DB[pb[p]]
+            v0 = _first_at_least(nodeCols, s0, s1, box[p, 2])
+            v1 = _first_at_least(nodeCols, v0, s1, box[p, 3] + 1)
+            for v in range(v0, v1):
                 if a[v] + b[v] <= t:
                     counts[r0 + wr, c0 + nodeCols[v]] += 1
 
 
-def _corridors(DA, DB, pa, pb, corrTolerance, counts, win):
+def _corridors(DA, DB, pa, pb, corrTolerance, counts, win, wp=None, boxA=None, boxB=None,
+               edges=None, L=None):
     """Corridor counts for pairs (DA row pa, DB row pb), as lcc.py
-    computes them: cells with sum <= lcp + corrTolerance + 0.001."""
+    computes them: cells with sum <= lcp + corrTolerance + 0.001. With
+    pair weights wp, each pair adds its weight instead of 1.
+
+    Only nodes reached by both searches can count, so each pair looks only
+    at the overlap of its two searches' reach boxes (boxA and boxB,
+    _reach_boxes() of DA and DB with level edges; computed if not given),
+    with the same result: for its lcp, at the level holding L (an upper
+    bound on the pair's lcp, such as DA at the partner's node; none means
+    no bound); for its corridor, at the level holding its threshold.
+    """
     if len(pa) == 0:
         return
     pa = np.ascontiguousarray(pa, dtype=np.int64)
     pb = np.ascontiguousarray(pb, dtype=np.int64)
-    lcp = _lcp(DA, DB, pa, pb)
+    if edges is None:
+        edges = np.array([np.inf])
+    if boxA is None:
+        boxA = _reach_boxes(DA, win.nodeRows, win.nodeCols, edges)
+    if boxB is None:
+        boxB = _reach_boxes(DB, win.nodeRows, win.nodeCols, edges)
+    rowStart = np.ascontiguousarray(win.rowStart, dtype=np.int64)
+    nodeCols = np.ascontiguousarray(win.nodeCols, dtype=np.int64)
+    bound = np.full(len(pa), np.inf) if L is None else np.asarray(L, dtype=np.float64)
+    lcp = _lcp(DA, DB, pa, pb, _pair_boxes(boxA, boxB, pa, pb, edges, bound), rowStart,
+               nodeCols)
     # Same operations, in the same order, as lcc.py
     thr = lcp + float(corrTolerance) + 0.001
-    _count_corridors(DA, DB, pa, pb, thr, counts, win.r0, win.c0, win.rowStart,
-                     win.nodeCols)
+    box = _pair_boxes(boxA, boxB, pa, pb, edges, thr)
+    if wp is None:
+        _count_corridors(DA, DB, pa, pb, thr, counts, win.r0, win.c0, rowStart, nodeCols, box)
+    else:
+        _count_corridors_w(DA, DB, pa, pb, thr, np.ascontiguousarray(wp, dtype=np.float64),
+                           counts, win.r0, win.c0, rowStart, nodeCols, box)
 
 
 def kd_blocks(rows, cols, idx, cap):
@@ -923,6 +1319,11 @@ def _block_window(rows, cols, b, margin, shape):
         return 0, shape[0], 0, shape[1]
     return (max(0, int(rows[b].min()) - margin), min(shape[0], int(rows[b].max()) + margin + 1),
             max(0, int(cols[b].min()) - margin), min(shape[1], int(cols[b].max()) + margin + 1))
+
+
+def _count_dtype(n):
+    """int32 for counts up to n if it holds them, else int64."""
+    return np.int32 if n < 2**31 else np.int64
 
 
 def lcc_radius(dThreshold, corrTolerance):
@@ -970,7 +1371,7 @@ def plan_lcc_blocks(valid, rows, cols, pairs, margin, availBytes, cap=None):
     n = len(rows)
     shape = valid.shape
     # Running count of valid cells, for the number of nodes in a window
-    validCum = np.zeros((shape[0] + 1, shape[1] + 1), dtype=np.int64)
+    validCum = np.zeros((shape[0] + 1, shape[1] + 1), dtype=_count_dtype(valid.size))
     validCum[1:, 1:] = np.cumsum(np.cumsum(valid, axis=0), axis=1)
     active = np.unique(pairs)
     fixedCap = cap is not None
@@ -1004,7 +1405,7 @@ def plan_lcc_blocks(valid, rows, cols, pairs, margin, availBytes, cap=None):
 
 
 def lcc_block(win, srcRows, srcCols, b, own, oth, cross, blockOf, cap, cellSize, R,
-              corrTolerance, counts, nThreads=1):
+              corrTolerance, counts, nThreads=1, weights=None):
     """
     Corridors of the pairs owned by one block, as lcc_grid() computes
     them, added to counts.
@@ -1015,17 +1416,24 @@ def lcc_block(win, srcRows, srcCols, b, own, oth, cross, blockOf, cap, cellSize,
     block's sources; own, oth and cross give each owned pair's owner (in
     b), partner, and whether the partner is in another block; blockOf
     orders the partners. Partner searches run cap at a time. Returns the
-    number of partner sources and of corridors.
+    number of partner sources and of corridors. With per-source weights,
+    each pair adds the product of its sources' weights (counts must then
+    be float).
     """
     margin1 = 1 + 1e-9
     rowOf = np.full(len(srcRows), -1, dtype=np.int64)
     rowOf[b] = np.arange(len(b))
-    Di = window_distances(win, win.nodes(srcRows[b], srcCols[b]), cellSize, R,
-                          nThreads=nThreads)
+    bNode = win.nodes(srcRows[b], srcCols[b])
+    edges = box_edges(R)
+    Di, boxI = window_distances(win, bNode, cellSize, R, nThreads=nThreads, edges=edges)
     # Pairs with both ends in this block
     sel = ~cross
     nPairs = int(sel.sum())
-    _corridors(Di, Di, rowOf[own[sel]], rowOf[oth[sel]], corrTolerance, counts, win)
+    wp = None if weights is None else weights[own[sel]] * weights[oth[sel]]
+    pa, pb = rowOf[own[sel]], rowOf[oth[sel]]
+    # The pair's lcp is at most the owner's distance at the partner's node
+    _corridors(Di, Di, pa, pb, corrTolerance, counts, win, wp, boxI, boxI, edges,
+               Di[pa, bNode[pb]])
     # Pairs with a partner in a later block, partners taken in chunks
     sel = np.flatnonzero(cross)
     nPart = 0
@@ -1055,17 +1463,18 @@ def lcc_block(win, srcRows, srcCols, b, own, oth, cross, blockOf, cap, cellSize,
             # with d_b + min_a d_a beyond that (with a rounding margin).
             pBounds = (Lmax + corrTolerance + 0.001) * margin1
             h = _row_min(Di, np.ascontiguousarray(np.unique(pa)))
-            Dj = window_distances(win, pNode[s0:s0 + cap], cellSize, R, h=h,
-                                  pBounds=pBounds, nThreads=nThreads)
+            Dj, boxJ = window_distances(win, pNode[s0:s0 + cap], cellSize, R, h=h,
+                                        pBounds=pBounds, nThreads=nThreads, edges=edges)
             del h
-            _corridors(Di, Dj, pa, pb, corrTolerance, counts, win)
+            wp = None if weights is None else weights[own[ps]] * weights[oth[ps]]
+            _corridors(Di, Dj, pa, pb, corrTolerance, counts, win, wp, boxI, boxJ, edges, L)
             nPairs += len(ps)
             del Dj
     return nPart, nPairs
 
 
 def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
-             memGB=8, nThreads=1, cap=None, verbose=True):
+             memGB=8, nThreads=1, cap=None, verbose=True, weights=None):
     """
     Least cost corridor counts, as lcc.py computes them, in blocks of
     nearby sources so that peak memory stays within memGB.
@@ -1090,11 +1499,15 @@ def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
         Number of threads.
     cap : int, optional
         Block size to use instead of the largest that fits memGB (for testing).
+    weights : 1d float array, optional
+        Weight of each source (lattice sources). Each pair then adds the
+        product of its sources' weights instead of 1.
 
     Returns
     -------
-    counts : 2d int64 array, raster shaped
-        Number of corridors that cross each cell.
+    counts : 2d array, raster shaped
+        Number of corridors that cross each cell (int64), or with weights
+        the summed pair weights (float64).
 
     Notes
     -----
@@ -1111,14 +1524,23 @@ def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
     srcRows = np.asarray(srcRows, dtype=np.int64)
     srcCols = np.asarray(srcCols, dtype=np.int64)
     pairs = np.asarray(pairs, dtype=np.int64).reshape(-1, 2)
-    counts = np.zeros(r.shape, dtype=np.int64)
+    if weights is not None:
+        weights = np.ascontiguousarray(weights, dtype=np.float64)
+        if weights.shape != srcRows.shape:
+            raise ValueError('weights should have one value per source.')
+    # Weighted counts are float32: a cell gets a few hundred corridor
+    # weights per lattice run (318 at most for the leopard example), so
+    # rounding stays below 1e-4 relative.
+    counts = np.zeros(r.shape, dtype=np.int64 if weights is None else np.float32)
     if len(pairs) == 0:
         return counts
     r = np.ascontiguousarray(r, dtype=np.float32)
     R = lcc_radius(dThreshold, corrTolerance)
     margin = _margin(R, cellSize)
-    # Raster, counts and the pair bookkeeping
-    fixed = r.nbytes + counts.nbytes + pairs.nbytes * 4 + 8 * (r.size + 1)
+    # Raster, counts, the pair bookkeeping and plan_lcc_blocks()'s running
+    # count of valid cells
+    fixed = (r.nbytes + counts.nbytes + pairs.nbytes * 4 +
+             np.dtype(_count_dtype(r.size)).itemsize * (r.size + 1))
     avail = memGB * 2**30 - fixed
     if avail <= 0:
         raise MemoryError(f'The raster and corridor counts alone need '
@@ -1143,7 +1565,7 @@ def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
         sk = ownBlock == k
         nPart, nPairs = lcc_block(win, srcRows, srcCols, b, own[sk], oth[sk], cross[sk],
                                   plan['blockOf'], cap, cellSize, R, corrTolerance,
-                                  counts, nThreads)
+                                  counts, nThreads, weights)
         if verbose:
             print(f'Block {k + 1}/{nBlocks}: {len(b)} sources, {nPart} partner sources, '
                   f'{nPairs:,} corridors, window {win.r1 - win.r0} x {win.c1 - win.c0}, '
@@ -1165,9 +1587,9 @@ def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
 # over the tile's window, and the buffers are then added to the surface
 # in tile order, so no two threads write the same cell.
 @njit(cache=True)
-def _wcrk_tile(r, srcR, srcC, idx, margin, cellSize, maxDist, shape,
+def _wcrk_tile(r, srcR, srcC, srcWt, idx, margin, cellSize, maxDist, shape,
                dThreshold, kCut, volConst, tr0, tc0, acc, dist):
-    """Kernels of sources idx summed into acc, the tile's window buffer
+    """Kernels of sources idx, each times its weight srcWt, summed into acc, the tile's window buffer
     with its top left cell at raster row tr0, column tc0. Returns the
     raster rows and columns (r0, r1, c0, c1) of the cells given a value,
     with r1 = 0 if none were."""
@@ -1198,7 +1620,7 @@ def _wcrk_tile(r, srcR, srcC, idx, margin, cellSize, maxDist, shape,
                 q = v // wc
                 gr = r0 + q
                 gc = c0 + v - q * wc
-                acc[gr - tr0, gc - tc0] += k * volConst
+                acc[gr - tr0, gc - tc0] += k * volConst * srcWt[s]
                 br0 = min(br0, gr)
                 br1 = max(br1, gr + 1)
                 bc0 = min(bc0, gc)
@@ -1230,7 +1652,7 @@ def _merge_tiles(total, bufs, tWin, boxes):
 
 
 @njit(parallel=True, cache=True)
-def _wcrk_wave(r, srcR, srcC, order, tStart, tWin, margin, cellSize, maxDist,
+def _wcrk_wave(r, srcR, srcC, srcWt, order, tStart, tWin, margin, cellSize, maxDist,
                shape, dThreshold, kCut, volConst, bufs, dists, boxes):
     """One tile per buffer: tile t has sources order[tStart[t]:tStart[t + 1]]
     and window tWin[t] (r0, r1, c0, c1). The cells its kernels reach go
@@ -1239,7 +1661,7 @@ def _wcrk_wave(r, srcR, srcC, order, tStart, tWin, margin, cellSize, maxDist,
         h = tWin[t, 1] - tWin[t, 0]
         w = tWin[t, 3] - tWin[t, 2]
         acc = bufs[t, :h * w].reshape((h, w))
-        b0, b1, b2, b3 = _wcrk_tile(r, srcR, srcC, order[tStart[t]:tStart[t + 1]],
+        b0, b1, b2, b3 = _wcrk_tile(r, srcR, srcC, srcWt, order[tStart[t]:tStart[t + 1]],
                                     margin, cellSize, maxDist, shape, dThreshold,
                                     kCut, volConst, tWin[t, 0], tWin[t, 2], acc,
                                     dists[t])
@@ -1250,7 +1672,7 @@ def _wcrk_wave(r, srcR, srcC, order, tStart, tWin, margin, cellSize, maxDist,
 
 
 @njit(parallel=True, cache=True)
-def _wcrk_private(r, srcR, srcC, order, margin, cellSize, maxDist, shape,
+def _wcrk_private(r, srcR, srcC, srcWt, order, margin, cellSize, maxDist, shape,
                   dThreshold, kCut, volConst, nThreads, srcW):
     """Each thread sums the kernels of sources order[t::nThreads] into its
     own raster-sized buffer; the buffers are then added in thread order."""
@@ -1258,7 +1680,7 @@ def _wcrk_private(r, srcR, srcC, order, margin, cellSize, maxDist, shape,
     acc = np.zeros((nThreads, nRows, nCols))
     for t in prange(nThreads):
         dist = np.full(srcW, np.inf)
-        _wcrk_tile(r, srcR, srcC, order[t::nThreads], margin, cellSize, maxDist,
+        _wcrk_tile(r, srcR, srcC, srcWt, order[t::nThreads], margin, cellSize, maxDist,
                    shape, dThreshold, kCut, volConst, 0, 0, acc[t], dist)
     total = np.zeros((nRows, nCols))
     for i in prange(nRows):
@@ -1305,7 +1727,7 @@ def plan_crk_tiles(rows, cols, margin, shape, nThreads, availBytes, cap=None):
 
 
 def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
-                 kvol=1, memGB=8, nThreads=1, cap=None, verbose=True):
+                 kvol=1, memGB=8, nThreads=1, cap=None, verbose=True, weights=None):
     """
     Cumulative resistant kernel surface, as crk.py computes it, with each
     source searched on a window of its kernel radius, so that peak memory
@@ -1324,6 +1746,10 @@ def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
         tile buffers.
     cap : int, optional
         Tile size to use instead of the planned one (for testing).
+    weights : 1d float array, optional
+        Weight of each source (lattice sources); each kernel is multiplied
+        by its source's weight. None gives every source weight 1, which
+        leaves the result unchanged.
 
     Returns
     -------
@@ -1347,6 +1773,12 @@ def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
     srcC = np.ascontiguousarray(srcCols, dtype=np.int64)
     if len(srcR) == 0:
         return np.zeros(r.shape)
+    if weights is None:
+        srcWt = np.ones(len(srcR))
+    else:
+        srcWt = np.ascontiguousarray(weights, dtype=np.float64)
+        if srcWt.shape != srcR.shape:
+            raise ValueError('weights should have one value per source.')
     r = np.ascontiguousarray(r, dtype=np.float32)
     margin = _margin(maxDist, cellSize)
     # Raster, kernel surface (8 bytes a cell), and crk.py's float32 copy
@@ -1367,7 +1799,7 @@ def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
                   f'window up to {srcW:,} cells; estimated peak '
                   f'{(privNeed + fixed) / 2**30:.3g} GB', flush=True)
         order = np.concatenate(kd_blocks(srcR, srcC, np.arange(len(srcR)), 1)).astype(np.int64)
-        total = _wcrk_private(r, srcR, srcC, order, margin, float(cellSize), maxDist,
+        total = _wcrk_private(r, srcR, srcC, srcWt, order, margin, float(cellSize), maxDist,
                               shape, dThreshold, kCut, volConst, nThreads, srcW)
         if verbose:
             print(f'Kernels took {time.perf_counter() - tic:.1f} s', flush=True)
@@ -1395,7 +1827,7 @@ def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
         tStart[1:] = np.cumsum([len(tiles[t]) for t in ts])
         tWin = np.ascontiguousarray(wins[ts])
         boxes = np.zeros((len(ts), 4), dtype=np.int64)
-        _wcrk_wave(r, srcR, srcC, order, tStart, tWin, margin, float(cellSize),
+        _wcrk_wave(r, srcR, srcC, srcWt, order, tStart, tWin, margin, float(cellSize),
                    maxDist, shape, dThreshold, kCut, volConst, bufs, dists, boxes)
         # Add the tile buffers to the surface in tile order
         _merge_tiles(total, bufs, tWin, boxes)
