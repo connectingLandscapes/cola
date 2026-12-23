@@ -5480,7 +5480,8 @@ server <- function(input, output, session) {
                  maxdist = as.numeric(input$in_crk_4),
                  transf = (input$in_crk_t),
                  shape = (input$in_crk_5),
-                 volume = as.numeric(input$in_crk_6)),
+                 volume = as.numeric(input$in_crk_6),
+                 half = if (nzchar(trimws(input$in_crk_h))) as.numeric(input$in_crk_h) else NULL),
           error = function(e) {print('Error'); print(e);
             list(log = e$message, file = '')})
         #out_crk_no_data <- gdal_nodata
@@ -5712,6 +5713,9 @@ server <- function(input, output, session) {
 
         if(!file.exists(out_crk$file)){
           rv$log <- paste0(rv$log, ' --- ERROR');updateVTEXT(rv$log) # _______
+          shinyalert(html = TRUE, type = "warning",
+                     title = paste0("Kernels no generated"),
+                     text = paste0(out_crk$log, collapse = ' '))
           rv$llmap
 
         } else {
@@ -10384,7 +10388,8 @@ if (FALSE){ # if FALSE
               bsTooltip(id = 'in_crk_tif', title = 'Load surface resistance georreferenced raster. Not LonLat projection allowed'),
               bsTooltip(id = 'in_crk_shp', title = 'Load vectorial point layer'),
               bsTooltip(id = 'in_crk_4', placement = 'left', title = 'In cost units. This is the maximum distance to consider when calculating kernels and should correspond to the maximum dispersal distance of the focal species. Values greater than this will be converted to 0 before summing kernels. For example, if the maximum dispersal distance of the focal species is 10 km, set this value to 10000.'),
-              bsTooltip(id = 'in_crk_5', placement = 'top',  title = 'This determines how the probability of dispersal declines with distance from the focal point. "linear" implements the function 1 - (1/dThreshold) * d where dThreshold is the specified distance threshold and d is the distance from the focal point. "gaussian" implements the function exp(-1*((d**2)/(2*(dispScale**2)))) where d is the distance from the focal point and dispScale is equal to dThreshold/4.'),
+              bsTooltip(id = 'in_crk_5', placement = 'top',  title = 'This determines how the probability of dispersal declines with distance from the focal point. "linear" implements the function 1 - (1/dThreshold) * d where dThreshold is the specified distance threshold and d is the distance from the focal point. "gaussian" implements the function exp(-1*((d**2)/(2*(dispScale**2)))) where d is the distance from the focal point and dispScale is equal to dThreshold/4, or is set from the half distance. "exponential" implements the negative exponential 2^(-d/half) = exp(-k*d), k = ln(2)/half (Saura & Pascual-Hortal, Conefor), with half = dThreshold/4 unless a half distance is given. Every kernel is 0 beyond dThreshold.'),
+              bsTooltip(id = 'in_crk_h', placement = 'top', title = 'Gaussian and exponential only. In cost units, the distance at which the kernel falls to 0.5 (dispersal probability 0.5). Leave blank for the default: dThreshold/4 for exponential, dispScale = dThreshold/4 for gaussian. Not used by the heavy option.'),
               bsTooltip(id = 'in_crk_t', placement = 'top', title = 'Transform the kernel volume as done in UNICOR. If NO, kernel volume is ignored'),
               bsTooltip(id = 'in_crk_6', title = 'If 1, the default, the resistant kernel value at the origin is 1 and no kernel volume transformation is applied. If > 1, the parameter value is used to scale distance values by a constant that is determined by the equation kVol * 3/(pi*dThreshold**2) where kVol is the kernel volume parameter, dThreshold is the specified distance threshold, and pi is the mathematical constant pi. The constant is then multiplied by the distances to the focal point resulting in a scaled kernel volume.'),
               bsTooltip(id = 'in_name_sur_crk', title = 'Resistance layer to use for kernels'),
@@ -12086,12 +12091,13 @@ if (FALSE){ # if FALSE
               column(1, div(style = "margin-top: 10px"), htmlOutput(outputId = 'out_par_crkA', fill = TRUE)),
               column(2, textInput("in_crk_4", "Max. dispersal distance:", '1000000')),
               column(1, selectInput(inputId = "in_crk_5", label = "Shape:",
-                                    choices = c( 'linear', 'gaussian'), # 'RH',
+                                    choices = c( 'linear', 'gaussian', 'exponential'), # 'RH',
                                     selected = 'linear')),
+              column(1, textInput("in_crk_h", "Half distance:", '', placeholder = 'default')),
               column(1, selectInput(inputId = "in_crk_t", label = "Transform?:",
                                     choices = c( 'yes', 'no'), selected = 'no')),
               # (input$in_crk_t)
-              column(2, textInput("in_crk_6", "Kernel volume:", '1')),
+              column(1, textInput("in_crk_6", "Kernel volume:", '1')),
               column(2, selectInput("in_name_sur_crk", "Source layer:", '', choices = '')
                      # ,
                      # textInput('out_name_crk', label = 'New layer name:', value = "",

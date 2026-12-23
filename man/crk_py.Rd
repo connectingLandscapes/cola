@@ -16,6 +16,7 @@ crk_py(
   crs = "None",
   backend = "grid",
   mem_gb = 8,
+  half = NULL,
   py = Sys.getenv("COLA_PYTHON_PATH"),
   pyscript = system.file(package = "cola", "python/crk.py"),
   dry_run = FALSE,
@@ -35,7 +36,10 @@ crk_py(
 \item{shape}{String This determines how the probability of dispersal declines with distance from the focal point.
 'linear' implements the function "1 - (1/dThreshold) X d" where dThreshold is the specified distance threshold and
  d is the distance from the focal point. 'gaussian' implements the function `exp(-1 x ((d^2)/(2 X (dispScale^2))))` where
- d is the distance from the focal point and dispScale is equal to dThreshold/4. In future versions, users will be able to specify dispScale.}
+ d is the distance from the focal point and dispScale is equal to dThreshold/4, or is set from \code{half} (dispScale = half / sqrt(2 ln 2)).
+ 'exponential' implements the negative exponential \verb{2^(-d / half)} = \verb{exp(-k X d)} with k = ln(2) / half, the
+ form used by Saura & Pascual-Hortal (Conefor) with probability 0.5 at distance \code{half} (default dThreshold/4).
+ Every kernel is set to 0 beyond dThreshold.}
 
 \item{transform}{String. ’yes’ or ‘no’. If it is set to ‘no’, then no kernel volume transformation is applied and the argument `volume` is ignored. If it is set to ‘yes’, then the value in argument `volume` is used to transform the kernel volume.}
 
@@ -48,6 +52,11 @@ determined by the equation `kVol X 3/(pi X dThreshold^2)` where kVol is the kern
 \item{crs}{String. Projection string. String. Projection information in the case the input raster 'intif' has no spatial projection. Provide it as EPSG or ESRI string e.g. "ESRI:102028". Default value is ‘None’.}
 
 \item{backend}{String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.}
+
+\item{half}{Numeric or NULL. For the 'gaussian' and 'exponential' shapes, the cost distance at which the kernel
+falls to 0.5 (the distance with dispersal probability 0.5, in the same units as \code{maxdist}). NULL (the default) uses
+dThreshold/4 for 'exponential' and keeps dispScale = dThreshold/4 for 'gaussian' (0.5 at about 0.29 X dThreshold).
+Ignored for 'linear'.}
 
 \item{mem_gb}{Numeric. Memory budget in GB for the 'grid' backend (default 8). Each source point is searched only on a window of the raster around it, and points are run in groups sized to fit this budget. Smaller values use less memory but may take longer.}
 

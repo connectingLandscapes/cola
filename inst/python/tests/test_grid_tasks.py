@@ -196,6 +196,32 @@ def test_crk_tasks_match_windowed():
         gt.STRIP_BYTES = old
 
 
+def test_crk_tasks_half_distance():
+    """--half reaches the task runs: plan/run/merge matches crk_windowed()
+    with the same half distance (gaussian and exponential)."""
+    r = low_raster(11)
+    rows, cols = pick_cells(r, 40, 11)
+    dist = 20 * 30.0
+    for tForm in ('gaussian', 'exponential'):
+        ref = gd.crk_windowed(r, rows, cols, 30.0, dist, tForm, tkv='no', kvol=3,
+                              nThreads=2, verbose=False, half=dist / 7)
+        with tempfile.TemporaryDirectory() as tmp:
+            rg, xyf = os.path.join(tmp, 'r.tif'), os.path.join(tmp, 'p.csv')
+            write_tif(rg, r)
+            write_points(xyf, rows, cols)
+            wd = os.path.join(tmp, 'wd')
+            crk_hpc.main([str(a) for a in plan_args(tmp, xyf, rg, dist, tForm, 'no', 3, 8)]
+                         + ['--half', str(dist / 7)])
+            p = gt.read_plan(wd, 'crk')
+            for t in range(len(p['tasks'])):
+                crk_hpc.main(['run', wd, '--task', str(t), '--threads', '2'])
+            tot = gt.sum_parts(wd, p['shape'], len(p['blocks']), memGB=8, verbose=False)
+            np.testing.assert_allclose(tot, ref, rtol=RTOL, atol=0, err_msg=tForm)
+            # and it differs from the default half distance
+            dflt = gd.crk_windowed(r, rows, cols, 30.0, dist, tForm, nThreads=2, verbose=False)
+            assert not np.allclose(tot, dflt)
+
+
 def test_crk_hpc_script_matches_crk():
     """End to end: the merged GeoTIFF and quantiles match crk.py's; merge
     names the tasks still to run; rerunning a task skips finished blocks."""

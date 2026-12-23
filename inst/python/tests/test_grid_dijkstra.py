@@ -111,7 +111,7 @@ def test_distance_cutoff():
     assert np.all(np.isinf(cut[~inside]))
 
 
-def networkit_crk(r, cSize, sources, dThreshold, tForm, tkv, kvol):
+def networkit_crk(r, cSize, sources, dThreshold, tForm, tkv, kvol, half=None):
     """crk.py's Networkit kernel code, unchanged, on in-memory inputs."""
     ccArr, _ = networkit_distances(r, cSize, sources)
     ccArr[np.isinf(ccArr)] = np.nan
@@ -129,8 +129,15 @@ def networkit_crk(r, cSize, sources, dThreshold, tForm, tkv, kvol):
         ccArr[np.isnan(ccArr)] = 0
     elif tForm == 'gaussian':
         dispScale = dThreshold/4
+        if half is not None:
+            dispScale = half/np.sqrt(2*np.log(2))
         ccArr = np.exp(-1*((ccArr**2)/(2*(dispScale**2))))
         ccArr[ccArr < np.exp(-1*((dThreshold**2)/(2*(dispScale**2))))] = 0
+        ccArr[np.isnan(ccArr)] = 0
+    elif tForm == 'exponential':
+        kRate = np.log(2)/gd.kernel_half(tForm, dThreshold, half)
+        ccArr = np.exp(-kRate*ccArr)
+        ccArr[ccArr < np.exp(-kRate*dThreshold)] = 0
         ccArr[np.isnan(ccArr)] = 0
     if tkv == 'yes':
         ccArr = ccArr * (kvol * 3/(np.pi*dThreshold**2))
@@ -150,13 +157,41 @@ def test_crk_matches_networkit():
             # inversesquare reaches sqrt(dThreshold); use a threshold that
             # makes that cutoff fall inside the grid too
             dThr = dThreshold**2 if tForm == 'inversesquare' else dThreshold
-            for tkv, kvol in (('no', 1), ('yes', 5)):
-                ref = networkit_crk(r, cSize, sources, dThr, tForm, tkv, kvol)
-                got = gd.crk_grid(r, nodeMap, sources, cSize, dThr, tForm,
-                                  tkv=tkv, kvol=kvol, nThreads=4)
-                assert np.array_equal(ref > 0, got > 0), (case, tForm, tkv)
-                np.testing.assert_allclose(got, ref, rtol=RTOL, atol=0,
-                                           err_msg=str((case, tForm, tkv)))
+            halves = [None]
+            if tForm in ('gaussian', 'exponential'):
+                halves += [dThr / 3, dThr / 10]
+            for half in halves:
+                for tkv, kvol in (('no', 1), ('yes', 5)):
+                    ref = networkit_crk(r, cSize, sources, dThr, tForm, tkv, kvol, half)
+                    got = gd.crk_grid(r, nodeMap, sources, cSize, dThr, tForm,
+                                      tkv=tkv, kvol=kvol, nThreads=4, half=half)
+                    msg = str((case, tForm, tkv, half))
+                    assert np.array_equal(ref > 0, got > 0), msg
+                    np.testing.assert_allclose(got, ref, rtol=RTOL, atol=0, err_msg=msg)
+
+
+def test_kernel_half_distance():
+    """The gaussian and exponential kernels are 0.5 at the half distance,
+    the gaussian default is crk.py's dispScale = dThreshold / 4, and the
+    result does not depend on map units (cell size and distances scaled
+    together)."""
+    dThr = 1000.0
+    for tForm, half in (('exponential', 200.0), ('gaussian', 200.0),
+                        ('exponential', None), ('gaussian', None)):
+        shape, kPar, kCut, _, _ = gd._kernel_params(tForm, dThr, 'no', 1, half)
+        h = gd.kernel_half(tForm, dThr, half)
+        np.testing.assert_allclose(gd._kernel(h, shape, kPar, kCut), 0.5, rtol=1e-12)
+        assert gd._kernel(dThr, shape, kPar, kCut) > 0
+        assert gd._kernel(dThr * 1.001, shape, kPar, kCut) == 0
+    assert gd._kernel_params('gaussian', dThr, 'no', 1)[1] == dThr / 4
+    assert gd.kernel_half('exponential', dThr) == dThr / 4
+    r = low_raster(11)
+    rows, cols = pick_cells(r, 20, 3)
+    for tForm in ('gaussian', 'exponential'):
+        a = gd.crk_windowed(r, rows, cols, 1.0, 30.0, tForm, half=8.0, verbose=False)
+        b = gd.crk_windowed(r, rows, cols, 1000.0, 30000.0, tForm, half=8000.0,
+                            verbose=False)
+        np.testing.assert_allclose(a, b, rtol=1e-12, atol=0)
 
 
 def write_inputs(tmp, seed=7, shape=(60, 70), cSize=30.0, nPts=15):
@@ -200,17 +235,22 @@ def test_crk_script_backends_agree():
     including with a memory budget small enough to run one tile at a time."""
     with tempfile.TemporaryDirectory() as tmp:
         xyf, rg = write_inputs(tmp)
-        for tForm, tkv in (('linear', 'no'), ('gaussian', 'yes')):
+        for tForm, tkv, half in (('linear', 'no', None), ('gaussian', 'yes', None),
+                                 ('gaussian', 'no', 9000), ('exponential', 'no', None),
+                                 ('exponential', 'yes', 5000)):
             out = {}
             for backend, memGB in (('networkit', 8), ('grid', 8), ('grid', 0.0003)):
                 ofile = os.path.join(tmp, f'crk_{backend}_{memGB}.tif')
-                run_script('crk.py', [xyf, rg, ofile, 40000, tForm, tkv, 3, 2, 'None',
-                                      backend, memGB])
+                args = [xyf, rg, ofile, 40000, tForm, tkv, 3, 2, 'None', backend, memGB]
+                if half is not None:
+                    args.append(half)
+                run_script('crk.py', args)
                 out[(backend, memGB)] = read_tif(ofile)
             ref = out[('networkit', 8)]
             for key in (('grid', 8), ('grid', 0.0003)):
                 assert out[key].max() > 0
-                np.testing.assert_allclose(out[key], ref, rtol=1e-6, atol=0, err_msg=str(key))
+                np.testing.assert_allclose(out[key], ref, rtol=1e-6, atol=0,
+                                           err_msg=str((tForm, half, key)))
 
 
 def test_distance_matrix_matches_networkit():

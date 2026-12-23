@@ -13,6 +13,14 @@ arrays; 'networkit' uses the original Networkit graph and SPSP.
 With 'grid', each source is searched only on a window of its kernel
 radius, and sources run in tiles sized so that peak memory stays within
 the optional 11th argument, a memory budget in GB (default 8).
+Kernel shapes: linear, inverse, inversesquare, gaussian or exponential.
+The exponential kernel is 2^(-d / half) = exp(-ln(2) d / half), the
+negative exponential of Saura & Pascual-Hortal (Conefor) with
+probability 0.5 at distance half. The optional 12th argument, half, is
+the cost distance at which the gaussian or exponential kernel falls to
+0.5 (default None: dThreshold / 4 for the exponential; for the gaussian,
+crk.py's usual dispScale = dThreshold / 4, which is 0.5 at about
+0.29 x dThreshold). Every kernel is cut at dThreshold.
 @author: pj276
 """
 
@@ -79,6 +87,20 @@ def main() -> None:
         memGB = float(memGB)
     except ValueError:
         raise Exception('Memory budget must be a number (GB).')
+
+    # Distance at which the gaussian or exponential kernel is 0.5 (optional)
+    half = sys.argv[12] if len(sys.argv) > 12 else None
+    if half is not None and half.lower() in ('', 'none'):
+        half = None
+    if half is not None:
+        try:
+            half = float(half)
+        except ValueError:
+            raise Exception('Kernel half distance must be a number (cost units) or None.')
+        if tForm not in ('gaussian', 'exponential'):
+            print('Kernel half distance is only used by the gaussian and exponential '
+                  'kernels; ignoring it.', flush=True)
+            half = None
 
     # Convert kernel volume to float or integer
     try:
@@ -221,7 +243,8 @@ def main() -> None:
         # Bounded Dijkstra on raster windows; kernels are summed as each
         # source is searched, so no distance array is stored
         ksum = gd.crk_windowed(r, srcRows, srcCols, cSize, dThreshold, tForm,
-                               tkv=tkv, kvol=kvol, memGB=memGB, nThreads=nThreads)
+                               tkv=tkv, kvol=kvol, memGB=memGB, nThreads=nThreads,
+                               half=half)
         dArr = ksum.astype('float32')
         del ksum
     else:
@@ -258,11 +281,25 @@ def main() -> None:
             ccArr[np.isnan(ccArr)] = 0
         elif tForm == 'gaussian':
             dispScale = dThreshold/4
+            if half is not None:
+                dispScale = half/np.sqrt(2*np.log(2))
             ccArr = np.exp(-1*((ccArr**2)/(2*(dispScale**2))))
             # Set values beyond the distance threshold to 0
             ccArr[ccArr < np.exp(-1*((dThreshold**2)/(2*(dispScale**2))))] = 0
             # Set nan to 0
             ccArr[np.isnan(ccArr)] = 0
+        elif tForm == 'exponential':
+            # Negative exponential, 0.5 at distance half (Saura's
+            # exp(-k d) with k = ln(2) / half)
+            kRate = np.log(2)/gd.kernel_half(tForm, dThreshold, half)
+            ccArr = np.exp(-kRate*ccArr)
+            # Set values beyond the distance threshold to 0
+            ccArr[ccArr < np.exp(-kRate*dThreshold)] = 0
+            # Set nan to 0
+            ccArr[np.isnan(ccArr)] = 0
+        else:
+            raise Exception('Kernel shape should be linear, inverse, inversesquare, '
+                            'gaussian or exponential.')
     
         # Transform kernel volume?
         # From UNICOR help guide

@@ -252,7 +252,7 @@ Creates a continuous raster with the cumulative resistance kernels arround point
 [2] initif: Habitat Suitability (HS) georreferenced TIF raster
 [3] outif: Least cost path corridors (LCC) output file name TIF raster
 [4] param4: Distance threshold to connect points. It should be in map distane units (such as meters)
-[5] param5: Kernel shape. Accepted: linear, gaussian
+[5] param5: Kernel shape. Accepted: linear, gaussian, exponential
 [6] param6: Kernel volume. Set to 1 if no kernel volume multiplier is desired.
 [7] param7: Number of cores. Default is one (1)
 [8] param8: CRS if using ASCII|RSG or other file without projection info. Provide as EPSG or ESRI string e.g. "ESRI:102028"

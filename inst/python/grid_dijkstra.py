@@ -43,7 +43,8 @@ _DC = np.array([-1, 1, 0, 0, -1, 1, -1, 1], dtype=np.int64)
 _SQRT2 = np.sqrt(2)
 
 # Kernel shape codes (crk.py's tForm)
-KERNEL_SHAPES = {'linear': 0, 'inverse': 1, 'inversesquare': 2, 'gaussian': 3}
+KERNEL_SHAPES = {'linear': 0, 'inverse': 1, 'inversesquare': 2, 'gaussian': 3,
+                 'exponential': 4}
 
 
 #%%
@@ -207,13 +208,16 @@ def _search(src, nodeMap, nodeRows, nodeCols, halfRes, cellSize, maxDist,
 #%%
 # Cumulative resistant kernels
 @njit(inline='always')
-def _kernel(d, shape, dThreshold, kCut):
+def _kernel(d, shape, kPar, kCut):
     """
     Kernel value at cost distance d, computed with the same operations
     as crk.py, including its cutoff tests. Returns 0 beyond the cutoff.
+    kPar is the shape's parameter from _kernel_params(): the distance
+    threshold (linear), dispScale (gaussian) or the decay rate
+    ln(2) / half (exponential); the inverse kernels do not use it.
     """
     if shape == 0:  # linear
-        k = 1 - (1 / dThreshold) * d
+        k = 1 - (1 / kPar) * d
         if k < 0:
             k = 0.0
     elif shape == 1:  # inverse
@@ -224,9 +228,12 @@ def _kernel(d, shape, dThreshold, kCut):
         k = 1 / (d**2 + 1)
         if k < kCut:
             k = 0.0
-    else:  # gaussian
-        dispScale = dThreshold / 4
-        k = np.exp(-1 * ((d**2) / (2 * (dispScale**2))))
+    elif shape == 3:  # gaussian
+        k = np.exp(-1 * ((d**2) / (2 * (kPar**2))))
+        if k < kCut:
+            k = 0.0
+    else:  # exponential
+        k = np.exp(-kPar * d)
         if k < kCut:
             k = 0.0
     return k
@@ -234,7 +241,7 @@ def _kernel(d, shape, dThreshold, kCut):
 
 @njit(cache=True)
 def _crk_thread(t, nThreads, nodeMap, nodeRows, nodeCols, halfRes, cellSize,
-                maxDist, sources, shape, dThreshold, kCut, volConst, acc):
+                maxDist, sources, shape, kPar, kCut, volConst, acc):
     """Kernels of sources t, t + nThreads, ... summed into acc."""
     dist = np.full(halfRes.shape[0], np.inf)
     heapK = np.empty(1024, dtype=np.float64)
@@ -248,7 +255,7 @@ def _crk_thread(t, nThreads, nodeMap, nodeRows, nodeCols, halfRes, cellSize,
             maxDist, noTargets, 0, dist, heapK, heapV, touched, noH, np.inf)
         for i in range(nTouched):
             v = touched[i]
-            k = _kernel(dist[v], shape, dThreshold, kCut)
+            k = _kernel(dist[v], shape, kPar, kCut)
             if k > 0:
                 acc[v] += k * volConst
             dist[v] = np.inf
@@ -256,11 +263,11 @@ def _crk_thread(t, nThreads, nodeMap, nodeRows, nodeCols, halfRes, cellSize,
 
 @njit(parallel=True, cache=True)
 def _crk(nodeMap, nodeRows, nodeCols, halfRes, cellSize, maxDist, sources,
-         shape, dThreshold, kCut, volConst, nThreads):
+         shape, kPar, kCut, volConst, nThreads):
     acc = np.zeros((nThreads, halfRes.shape[0]))
     for t in prange(nThreads):
         _crk_thread(t, nThreads, nodeMap, nodeRows, nodeCols, halfRes,
-                    cellSize, maxDist, sources, shape, dThreshold, kCut,
+                    cellSize, maxDist, sources, shape, kPar, kCut,
                     volConst, acc[t])
     total = np.zeros(halfRes.shape[0])
     for t in range(nThreads):
@@ -376,10 +383,31 @@ def _set_threads(nThreads, nSources):
     return max(1, min(nThreads, nSources))
 
 
-def _kernel_params(tForm, dThreshold, tkv, kvol):
+def kernel_half(tForm, dThreshold, half=None):
     """
-    Kernel shape code, threshold, cutoff value, search radius and volume
-    constant for crk.py's kernel settings.
+    Distance (cost units) at which the gaussian or exponential kernel is
+    0.5: half if given, otherwise the default, dThreshold / 4 for the
+    exponential and the half distance of crk.py's default gaussian
+    (dispScale = dThreshold / 4). None for the other shapes.
+    """
+    if tForm not in ('gaussian', 'exponential'):
+        return None
+    if half is not None and str(half).lower() not in ('', 'none'):
+        half = float(half)
+        if not half > 0:
+            raise ValueError('The kernel half distance must be > 0.')
+        return half
+    if tForm == 'gaussian':
+        return float(dThreshold) / 4 * np.sqrt(2 * np.log(2))
+    return float(dThreshold) / 4
+
+
+def _kernel_params(tForm, dThreshold, tkv, kvol, half=None):
+    """
+    Kernel shape code, kernel parameter, cutoff value, search radius and
+    volume constant for crk.py's kernel settings. half is the distance
+    at which the gaussian or exponential kernel is 0.5 (default from
+    kernel_half()); every kernel is still cut at dThreshold.
     """
     if tForm not in KERNEL_SHAPES:
         raise ValueError('Kernel shape should be one of ' + ', '.join(KERNEL_SHAPES))
@@ -400,18 +428,30 @@ def _kernel_params(tForm, dThreshold, tkv, kvol):
         # inversesquare kernel reaches d = sqrt(dThreshold)
         kCut = 1 / (dThreshold + 1)
         maxDist = np.sqrt(dThreshold) * margin
-    else:
-        dispScale = dThreshold / 4
+    elif shape == 3:
+        if half is None or str(half).lower() in ('', 'none'):
+            dispScale = dThreshold / 4  # crk.py's default, same operations
+        else:
+            dispScale = kernel_half(tForm, dThreshold, half) / np.sqrt(2 * np.log(2))
+        kPar = dispScale
         kCut = float(np.exp(-1 * ((dThreshold**2) / (2 * (dispScale**2)))))
         maxDist = dThreshold * margin
+    else:
+        # 2^(-d / half) = exp(-ln(2) d / half), i.e. Saura's exp(-k d) with
+        # k = -ln(p) / d_p for p = 0.5 at the half distance
+        kPar = np.log(2) / kernel_half(tForm, dThreshold, half)
+        kCut = float(np.exp(-kPar * dThreshold))
+        maxDist = dThreshold * margin
+    if shape in (0, 1, 2):
+        kPar = dThreshold
     volConst = 1.0
     if tkv == 'yes':
         volConst = float(kvol * 3 / (np.pi * dThreshold**2))
-    return shape, dThreshold, float(kCut), float(maxDist), volConst
+    return shape, float(kPar), float(kCut), float(maxDist), volConst
 
 
 def crk_grid(r, nodeMap, sources, cellSize, dThreshold, tForm,
-             tkv='no', kvol=1, nThreads=1):
+             tkv='no', kvol=1, nThreads=1, half=None):
     """
     Cumulative resistant kernel surface, as crk.py computes it.
 
@@ -428,28 +468,31 @@ def crk_grid(r, nodeMap, sources, cellSize, dThreshold, tForm,
     dThreshold : float
         Distance threshold in cost distance units.
     tForm : str
-        Kernel shape: linear, inverse, inversesquare or gaussian.
+        Kernel shape: linear, inverse, inversesquare, gaussian or exponential.
     tkv : str
         'yes' to apply the kernel volume transform.
     kvol : float
         Kernel volume, used when tkv is 'yes'.
     nThreads : int
         Number of threads.
+    half : float, optional
+        Gaussian and exponential: cost distance at which the kernel is 0.5
+        (default from kernel_half()). The kernel is still cut at dThreshold.
 
     Returns
     -------
     ksum : 1d float64 array
         Summed kernel value of each node (zero where no kernel reaches).
     """
-    shape, dThreshold, kCut, maxDist, volConst = _kernel_params(tForm, dThreshold,
-                                                               tkv, kvol)
+    shape, kPar, kCut, maxDist, volConst = _kernel_params(tForm, dThreshold,
+                                                         tkv, kvol, half)
     nodeRows, nodeCols, halfRes = _node_arrays(r, nodeMap)
     sources = np.ascontiguousarray(sources, dtype=np.int64)
     if len(sources) == 0:
         return np.zeros(halfRes.shape[0])
     nThreads = _set_threads(nThreads, len(sources))
     return _crk(nodeMap, nodeRows, nodeCols, halfRes, float(cellSize),
-                float(maxDist), sources, shape, dThreshold, float(kCut),
+                float(maxDist), sources, shape, kPar, float(kCut),
                 volConst, nThreads)
 
 
@@ -1166,7 +1209,7 @@ def lcc_grid(r, srcRows, srcCols, pairs, cellSize, dThreshold, corrTolerance,
 # in tile order, so no two threads write the same cell.
 @njit(cache=True)
 def _wcrk_tile(r, srcR, srcC, idx, margin, cellSize, maxDist, shape,
-               dThreshold, kCut, volConst, tr0, tc0, acc, dist):
+               kPar, kCut, volConst, tr0, tc0, acc, dist):
     """Kernels of sources idx summed into acc, the tile's window buffer
     with its top left cell at raster row tr0, column tc0. Returns the
     raster rows and columns (r0, r1, c0, c1) of the cells given a value,
@@ -1193,7 +1236,7 @@ def _wcrk_tile(r, srcR, srcC, idx, margin, cellSize, maxDist, shape,
             0, dist, heapK, heapV, touched)
         for j in range(nTouched):
             v = touched[j]
-            k = _kernel(dist[v], shape, dThreshold, kCut)
+            k = _kernel(dist[v], shape, kPar, kCut)
             if k > 0:
                 q = v // wc
                 gr = r0 + q
@@ -1231,7 +1274,7 @@ def _merge_tiles(total, bufs, tWin, boxes):
 
 @njit(parallel=True, cache=True)
 def _wcrk_wave(r, srcR, srcC, order, tStart, tWin, margin, cellSize, maxDist,
-               shape, dThreshold, kCut, volConst, bufs, dists, boxes):
+               shape, kPar, kCut, volConst, bufs, dists, boxes):
     """One tile per buffer: tile t has sources order[tStart[t]:tStart[t + 1]]
     and window tWin[t] (r0, r1, c0, c1). The cells its kernels reach go
     in boxes[t]."""
@@ -1240,7 +1283,7 @@ def _wcrk_wave(r, srcR, srcC, order, tStart, tWin, margin, cellSize, maxDist,
         w = tWin[t, 3] - tWin[t, 2]
         acc = bufs[t, :h * w].reshape((h, w))
         b0, b1, b2, b3 = _wcrk_tile(r, srcR, srcC, order[tStart[t]:tStart[t + 1]],
-                                    margin, cellSize, maxDist, shape, dThreshold,
+                                    margin, cellSize, maxDist, shape, kPar,
                                     kCut, volConst, tWin[t, 0], tWin[t, 2], acc,
                                     dists[t])
         boxes[t, 0] = b0
@@ -1251,7 +1294,7 @@ def _wcrk_wave(r, srcR, srcC, order, tStart, tWin, margin, cellSize, maxDist,
 
 @njit(parallel=True, cache=True)
 def _wcrk_private(r, srcR, srcC, order, margin, cellSize, maxDist, shape,
-                  dThreshold, kCut, volConst, nThreads, srcW):
+                  kPar, kCut, volConst, nThreads, srcW):
     """Each thread sums the kernels of sources order[t::nThreads] into its
     own raster-sized buffer; the buffers are then added in thread order."""
     nRows, nCols = r.shape
@@ -1259,7 +1302,7 @@ def _wcrk_private(r, srcR, srcC, order, margin, cellSize, maxDist, shape,
     for t in prange(nThreads):
         dist = np.full(srcW, np.inf)
         _wcrk_tile(r, srcR, srcC, order[t::nThreads], margin, cellSize, maxDist,
-                   shape, dThreshold, kCut, volConst, 0, 0, acc[t], dist)
+                   shape, kPar, kCut, volConst, 0, 0, acc[t], dist)
     total = np.zeros((nRows, nCols))
     for i in prange(nRows):
         for t in range(nThreads):
@@ -1305,7 +1348,7 @@ def plan_crk_tiles(rows, cols, margin, shape, nThreads, availBytes, cap=None):
 
 
 def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
-                 kvol=1, memGB=8, nThreads=1, cap=None, verbose=True):
+                 kvol=1, memGB=8, nThreads=1, cap=None, verbose=True, half=None):
     """
     Cumulative resistant kernel surface, as crk.py computes it, with each
     source searched on a window of its kernel radius, so that peak memory
@@ -1317,7 +1360,7 @@ def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
         Resistance grid (float32), after cf.checkNoData and cf.checkRasterVals.
     srcRows, srcCols : 1d int arrays
         Raster row and column of each (unique) source.
-    cellSize, dThreshold, tForm, tkv, kvol, nThreads :
+    cellSize, dThreshold, tForm, tkv, kvol, nThreads, half :
         As for crk_grid().
     memGB : float
         Memory budget in GB for the raster, the kernel surface and the
@@ -1341,8 +1384,8 @@ def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
     the sums are taken in a different order.
     """
     tic = time.perf_counter()
-    shape, dThreshold, kCut, maxDist, volConst = _kernel_params(tForm, dThreshold,
-                                                               tkv, kvol)
+    shape, kPar, kCut, maxDist, volConst = _kernel_params(tForm, dThreshold,
+                                                         tkv, kvol, half)
     srcR = np.ascontiguousarray(srcRows, dtype=np.int64)
     srcC = np.ascontiguousarray(srcCols, dtype=np.int64)
     if len(srcR) == 0:
@@ -1368,7 +1411,7 @@ def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
                   f'{(privNeed + fixed) / 2**30:.3g} GB', flush=True)
         order = np.concatenate(kd_blocks(srcR, srcC, np.arange(len(srcR)), 1)).astype(np.int64)
         total = _wcrk_private(r, srcR, srcC, order, margin, float(cellSize), maxDist,
-                              shape, dThreshold, kCut, volConst, nThreads, srcW)
+                              shape, kPar, kCut, volConst, nThreads, srcW)
         if verbose:
             print(f'Kernels took {time.perf_counter() - tic:.1f} s', flush=True)
         return total
@@ -1396,7 +1439,7 @@ def crk_windowed(r, srcRows, srcCols, cellSize, dThreshold, tForm, tkv='no',
         tWin = np.ascontiguousarray(wins[ts])
         boxes = np.zeros((len(ts), 4), dtype=np.int64)
         _wcrk_wave(r, srcR, srcC, order, tStart, tWin, margin, float(cellSize),
-                   maxDist, shape, dThreshold, kCut, volConst, bufs, dists, boxes)
+                   maxDist, shape, kPar, kCut, volConst, bufs, dists, boxes)
         # Add the tile buffers to the surface in tile order
         _merge_tiles(total, bufs, tWin, boxes)
         if verbose and nWaves > 1 and ((wv + 1) % step == 0 or wv + 1 == nWaves):

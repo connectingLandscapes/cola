@@ -2038,7 +2038,10 @@ lccZarrB_py <- function(inshp, intif, outtif,
 #' @param shape String This determines how the probability of dispersal declines with distance from the focal point.
 #'     'linear' implements the function "1 - (1/dThreshold) X d" where dThreshold is the specified distance threshold and
 #'      d is the distance from the focal point. 'gaussian' implements the function `exp(-1 x ((d^2)/(2 X (dispScale^2))))` where
-#'      d is the distance from the focal point and dispScale is equal to dThreshold/4. In future versions, users will be able to specify dispScale.
+#'      d is the distance from the focal point and dispScale is equal to dThreshold/4, or is set from `half` (dispScale = half / sqrt(2 ln 2)).
+#'      'exponential' implements the negative exponential `2^(-d / half)` = `exp(-k X d)` with k = ln(2) / half, the
+#'      form used by Saura & Pascual-Hortal (Conefor) with probability 0.5 at distance `half` (default dThreshold/4).
+#'      Every kernel is set to 0 beyond dThreshold.
 #' @param transform String. ’yes’ or ‘no’. If it is set to ‘no’, then no kernel volume transformation is applied and the argument `volume` is ignored. If it is set to ‘yes’, then the value in argument `volume` is used to transform the kernel volume.
 #' @param volume Numeric. If 1, the default, the resistant kernel value at the origin is 1 and no kernel
 #'  volume transformation is applied. If > 1, the parameter value is used to scale distance values by a constant that is
@@ -2047,6 +2050,10 @@ lccZarrB_py <- function(inshp, intif, outtif,
 #' @param crs String. Projection string. String. Projection information in the case the input raster 'intif' has no spatial projection. Provide it as EPSG or ESRI string e.g. "ESRI:102028". Default value is ‘None’.
 #' @param py Python executable location. Default is obtained from `Sys.getenv("COLA_PYTHON_PATH")`
 #' @param backend String. Cost distance backend: 'grid' (default) runs Dijkstra directly on the raster without building a graph, which is faster; 'networkit' builds a Networkit graph (the original method). Both give the same results.
+#' @param half Numeric or NULL. For the 'gaussian' and 'exponential' shapes, the cost distance at which the kernel
+#'  falls to 0.5 (the distance with dispersal probability 0.5, in the same units as `maxdist`). NULL (the default) uses
+#'  dThreshold/4 for 'exponential' and keeps dispScale = dThreshold/4 for 'gaussian' (0.5 at about 0.29 X dThreshold).
+#'  Ignored for 'linear'.
 #' @param mem_gb Numeric. Memory budget in GB for the 'grid' backend (default 8). Each source point is searched only on a window of the raster around it, and points are run in groups sized to fit this budget. Smaller values use less memory but may take longer.
 #' @param pyscript Python script location. Default is obtained from `system.file(package = 'cola', 'python/lcc_joblib.py')`
 #' @param show_cml Logical. Print the back-end command line? Default TRUE
@@ -2070,7 +2077,7 @@ crk_py <- function(inshp, intif, outtif,
                    maxdist, shape, transform = 'no', volume,
                    ncores = as.numeric(Sys.getenv('COLA_NCORES')),
                    crs = 'None',
-                   backend = 'grid', mem_gb = 8,
+                   backend = 'grid', mem_gb = 8, half = NULL,
                    py = Sys.getenv("COLA_PYTHON_PATH"),
                    pyscript = system.file(package = 'cola', 'python/crk.py'),
                    dry_run = FALSE,
@@ -2096,8 +2103,17 @@ crk_py <- function(inshp, intif, outtif,
     stop( 'transform needs to be "yes" or "no"' )
   }
 
-  if ( ! any( c('linear', 'gaussian') %in% shape ) ){
-    stop( 'shaoe needs to be "linear" or "gaussian"' )
+  if ( ! shape %in% c('linear', 'gaussian', 'exponential') ){
+    stop( 'shape needs to be "linear", "gaussian" or "exponential"' )
+  }
+
+  if ( !is.null(half) && !is.na(half) && shape %in% c('gaussian', 'exponential') ){
+    half <- as.numeric(half)
+    if ( is.na(half) || half <= 0 ){
+      stop( 'half needs to be a number > 0 (cost distance units)' )
+    }
+  } else {
+    half <- NULL
   }
 
   aargs <- c( # script, then all
@@ -2112,7 +2128,8 @@ crk_py <- function(inshp, intif, outtif,
     format(ncores, scientific=F), # [7] cores
     crs,
     backend,
-    format(mem_gb, scientific=F)
+    format(mem_gb, scientific=F),
+    if (!is.null(half)) format(half, scientific=F) # [12] kernel half distance
     )
 
   # (cmd_crk <- paste0(
@@ -2145,6 +2162,7 @@ crk_py <- function(inshp, intif, outtif,
     metaFile <- c(inshp = inshp, intif = intif, outtif = outtif, maxdist = maxdist,
                   shape = shape, transform = transform, volume = volume,
                   ncores = ncores, crs = crs, backend = backend,
+                  half = ifelse(is.null(half), 'default', half),
                   log = paste0(intCMD, collapse = ' - '),
                   done = ifelse(file.exists(outtif), 'yes', 'no'))
     utils::write.table(metaFile, logname )

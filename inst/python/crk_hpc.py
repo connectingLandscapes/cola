@@ -47,7 +47,7 @@ def plan(a):
     cSize = profile['transform'][0]
     rows, cols = gt.source_cells(rg, srcNodata, gt.read_points(a.points))
     print(f'Number of valid sources = {len(rows)}', flush=True)
-    shape, dThreshold, kCut, maxDist, volConst = gd._kernel_params(a.shape, a.dist, a.tkv, a.kvol)
+    shape, dThreshold, kCut, maxDist, volConst = gd._kernel_params(a.shape, a.dist, a.tkv, a.kvol, a.half)
     margin = gd._margin(maxDist, cSize)
     avail = (a.task_mem - gt.OVERHEAD_GB) * 2**30
     if avail <= 0:
@@ -57,7 +57,7 @@ def plan(a):
     p = dict(tool=TOOL, resistance=rg, resistance_stamp=gt._stamp(rg), src_nodata=srcNodata,
              profile=gt.profile_for_plan(profile),
              shape=[H, W], cell_size=cSize, dist=a.dist, kernel=a.shape, tkv=a.tkv,
-             kvol=a.kvol, task_mem=a.task_mem, rows=rows.tolist(), cols=cols.tolist(),
+             kvol=a.kvol, half=a.half, task_mem=a.task_mem, rows=rows.tolist(), cols=cols.tolist(),
              blocks=[b.tolist() for b in blocks], windows=wins.tolist(), tasks=tasks)
     gt.write_plan(a.workdir, p)
     winCells = (wins[:, 1] - wins[:, 0]) * (wins[:, 3] - wins[:, 2])
@@ -107,7 +107,7 @@ def run(a):
         win = gt.read_window(p['resistance'], p['src_nodata'], r0, r1, c0, c1)
         ksum = gd.crk_windowed(win, rows[idx] - r0, cols[idx] - c0, p['cell_size'], p['dist'],
                                p['kernel'], tkv=p['tkv'], kvol=p['kvol'], memGB=memGB,
-                               nThreads=a.threads, verbose=False)
+                               nThreads=a.threads, verbose=False, half=p.get('half'))
         del win
         gt.save_part(a.workdir, b, ksum, r0, c0)
         print(f'Block {b}: {len(idx)} source(s), window {r1 - r0} x {c1 - c0}, '
@@ -134,7 +134,10 @@ def main(argv=None):
     s.add_argument('--resistance', required=True, help='resistance grid')
     s.add_argument('--workdir', required=True, help='directory for the plan and partials')
     s.add_argument('--dist', type=float, required=True, help='distance threshold (cost units)')
-    s.add_argument('--shape', default='linear', help='linear, gaussian, inverse or inversesquare')
+    s.add_argument('--shape', default='linear', help='linear, gaussian, exponential, inverse or inversesquare')
+    s.add_argument('--half', type=float, default=None,
+                   help='gaussian and exponential: cost distance at which the kernel is 0.5 '
+                        '(default: dist / 4 for exponential, dispScale = dist / 4 for gaussian)')
     s.add_argument('--tkv', default='no', help='transform kernel volume, yes or no')
     s.add_argument('--kvol', type=float, default=1, help='kernel volume, used if --tkv yes')
     s.add_argument('--crs', default='None', help='CRS for grids without one, e.g. EPSG:5070')
