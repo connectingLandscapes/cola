@@ -82,7 +82,7 @@ The kernel is read as the chance of moving at least cost distance d, so half is 
 \tabular{lll}{
   \strong{You know} \tab \strong{gaussian half} \tab \strong{exponential half} \cr
   Median dispersal distance \tab 1 X median \tab 1 X median \cr
-  Mean dispersal distance m \tab 0.94 X m \tab 0.69 X m (0.35 X m if m is the mean distance to settlement points spread over 2D) \cr
+  Mean dispersal distance m \tab 0.94 X m \tab 0.69 X m \cr
   Maximum dispersal, taken as about the 95th percentile \tab 0.48 X max \tab 0.23 X max \cr
   Maximum dispersal, taken as about the 99th percentile \tab 0.39 X max \tab 0.15 X max \cr
 }

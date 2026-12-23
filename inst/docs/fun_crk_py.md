@@ -24,7 +24,7 @@ The kernel is read as the chance of moving at least cost distance d, so half is 
 | You know | gaussian half | exponential half |
 | :--- | :--- | :--- |
 | Median dispersal distance | 1 × median | 1 × median |
-| Mean dispersal distance m | 0.94 × m | 0.69 × m (0.35 × m if m is the mean distance to settlement points spread over 2D) |
+| Mean dispersal distance m | 0.94 × m | 0.69 × m |
 | Maximum dispersal, taken as about the 95th percentile | 0.48 × max | 0.23 × max |
 | Maximum dispersal, taken as about the 99th percentile | 0.39 × max | 0.15 × max |
 
