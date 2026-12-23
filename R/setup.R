@@ -10,6 +10,7 @@
 #' @param dss Logical. Install cola DSS as well? Default TRUE
 #' @param pyVer String. Python version to install
 #' @param spyder Logical. Install spyder-kernel? Useful for running CoLa on Spyder
+#' @param jupyter Logical. Install jupyter-notebooks? Useful for running CoLa on Jupyter
 #' @param onlyIndividual Logical. Try installing libraries one by one? Default FALSE
 #' @param zarr Logical. Are you planning to use zarr libary? Default TRUE
 #' @param cola2 Logical. Installing CoLa2 python dependencies and enable DSS for it? Default is FALSE
@@ -47,7 +48,8 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
                         dss = TRUE, zarr = TRUE,
                         cola2 = FALSE, earthranger = FALSE,
                         yml = FALSE,
-                        spyder = FALSE, updateCola = FALSE,
+                        spyder = FALSE, jupyter = FALSE,
+                        updateCola = FALSE,
 
                         pyVer = "3.12.11",
                         oldestPyVer = '3.11',
@@ -68,6 +70,10 @@ setup_cola <- function( envName = 'cola', nSteps = 5, force = FALSE,
   if (cola2){
     libs2Install <- c('tabulate', 'statsmodels', 'geemap', 'earthengine-api', 'mrmr_selection'
                       , libs2Install)
+  }
+
+  if (jupyter){
+    libs2Install <- c('jupyter', 'notebook' , libs2Install)
   }
 
   # if (earthranger){
