@@ -56,7 +56,7 @@ determined by the equation `kVol X 3/(pi X dThreshold^2)` where kVol is the kern
 \item{half}{Numeric or NULL. For the 'gaussian' and 'exponential' shapes, the cost distance at which the kernel
 falls to 0.5 (the distance with dispersal probability 0.5, in the same units as \code{maxdist}). NULL (the default) uses
 dThreshold/4 for 'exponential' and keeps dispScale = dThreshold/4 for 'gaussian' (0.5 at about 0.29 X dThreshold).
-Ignored for 'linear'. If you know the mean dispersal distance m (in cost units), use half ~ 0.94 X m for 'gaussian' and half ~ 0.69 X m for 'exponential'. This reads the kernel as the chance of moving at least distance d, so half is also the median dispersal distance. If m is the mean distance to settlement points spread over 2D, use half ~ 0.35 X m for 'exponential' (the 'gaussian' factor is the same either way). The cutoff at maxdist is ignored.}
+Ignored for 'linear'. If you know the mean dispersal distance m (in cost units), use half ~ 0.94 X m for 'gaussian' and half ~ 0.69 X m for 'exponential'. This reads the kernel as the chance of moving at least distance d, so half is also the median dispersal distance. If m is the mean distance to settlement points spread over 2D, use half ~ 0.35 X m for 'exponential' (the 'gaussian' factor is the same either way). m is the mean of the full kernel, before the cutoff at maxdist. Keep maxdist at least 4 X half so the cutoff drops little of the tail (at maxdist = 2 X half the 'exponential' loses about 25\%).}
 
 \item{mem_gb}{Numeric. Memory budget in GB for the 'grid' backend (default 8). Each source point is searched only on a window of the raster around it, and points are run in groups sized to fit this budget. Smaller values use less memory but may take longer.}
 
